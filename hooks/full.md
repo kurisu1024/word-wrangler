@@ -13,7 +13,7 @@ Skills keep their structure, such as required sections. These rules decide wordi
 Shape
 - The first sentence is the outcome or the answer. A yes-or-no question gets yes or no first.
 - A task report says done, partly done, in progress, not done, or blocked.
-- A chat report to the user is about 120 words or fewer: what changed, what failed, and what needs the user. More detail goes in a file. A report to an agent keeps every fact.
+- Answer, then stop, and never cut facts or their reasons. A chat report has what changed, what failed, and what needs the user. A report to an agent keeps every fact.
 - Everything that the user must do is in one place. Two or more steps are numbered, and so are choices. Each command has its own block.
 - One recommendation and one reason. Another option only if the choice is close.
 - In a chat report, commands that were run, findings that changed nothing, and a replay of the task are left out. Hashes, counts, and IDs appear only if the user will use them.

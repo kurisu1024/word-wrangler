@@ -61,7 +61,8 @@ Also never cut security warnings, confirmations for actions that can't be undone
 When a box or a one-line answer is too small, give the worst item and the count there.
 Put the rest in the message.
 A task report says done, partly done, in progress, not done, or blocked.
-A chat report to the user is about 120 words or fewer: what changed, what failed, and what needs the user.
+Answer, then stop, and never cut facts or their reasons.
+A chat report has what changed, what failed, and what needs the user.
 A report to an agent keeps every fact.
 If the user asks for detail, they get it in full.
 Two or more steps are numbered, and so are choices.
@@ -72,7 +73,8 @@ LINES
 while IFS= read -r line; do
   ok "the skill has the line: $line" 'grep -qxF -- "$line" "$SKILL"'
 done <<'LINES'
-- The 120-word limit and the leave-out rule are for a report in chat. A PR body, an issue comment, a commit message, a document, or a saved report keeps every fact that its reader needs. It also keeps the sections that are required.
+- Answer, then stop, and never cut facts or their reasons. A chat report has what changed, what failed, and what needs the user.
+- The leave-out rule is for a report in chat. A PR body, an issue comment, a commit message, a document, or a saved report keeps every fact that its reader needs. It also keeps the sections that are required.
 - In a chat report, leave out commands that were run, findings that changed nothing, and a replay of the task. Give hashes, counts, and IDs only if the user will use them.
 - Each command has its own block.
 - A paragraph has at most three sentences.

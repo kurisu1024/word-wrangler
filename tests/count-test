@@ -38,12 +38,11 @@ ok "code inside a list item is skipped, indented or tab-indented" '[ -z "$(kinds
 ok "a block quote inside a list item is skipped" '[ -z "$(kinds $FX/item-quote.md)" ] && [ -z "$(kinds $FX/item-marker-quote.md)" ]'
 ok "numbered list of two has no break"     '[ -z "$(kinds $FX/list-two-numbered.md)" ]'
 ok "an item with no end punctuation counts its words" '[ -z "$(kinds $FX/list-no-punct.md)" ] && [ "$(field .words $FX/list-no-punct.md)" = 6 ]'
-ok "121 words with --report is one too-long" '[ "$(kinds --report $FX/words-121.md)" = too-long ]'
-ok "121 words without --report is no break" '[ -z "$(kinds $FX/words-121.md)" ]'
-ok "120 words with --report has no break"   '[ -z "$(kinds --report $FX/words-120.md)" ]'
-ok "too-long is reported at line 1"         '[ "$(field ".breaks[0].line" --report $FX/words-121.md)" = 1 ]'
 ok "empty file: no break, words 0, per100 0" '[ -z "$(kinds $FX/empty.md)" ] && [ "$(field .words $FX/empty.md)" = 0 ] && [ "$(field ".per100 == 0" $FX/empty.md)" = true ]'
 ok "per100 is breaks per 100 words, 2 places" '[ "$(field ".per100 == 20" $FX/lines.md)" = true ] && [ "$(field ".per100 == 33.33" $FX/words.md)" = true ]'
+ok "--report is an unknown option: exit 2, one line" 'err=$(count --report $FX/semicolon.md 2>&1); [ $? -eq 2 ] && [ "$err" = "count: unknown option --report" ]'
+ok "the help has no --report and no too-long" 'out=$(count --help) && [ -n "$out" ] && ! grep -q -e "--report" -e "too-long" <<<"$out"'
+ok "a file of 200 words has no break"       '[ -z "$(python3 -c "print(\"Five short words go here.\\n\\n\" * 40)" | kinds -)" ]'
 ok "a missing file exits 2"                 'count $FX/missing.md; [ $? -eq 2 ]'
 ok "a directory exits 2"                    'count $FX; [ $? -eq 2 ]'
 ok "no argument exits 2"                    'count; [ $? -eq 2 ]'
@@ -108,11 +107,11 @@ ok "without WORD_LIST, the list is skills/word-wrangler/word-list.md beside scri
 )'
 
 # Each "After" in the spec passes the checks that a script can make.
-ok "each After in the spec has no long-sentence, semicolon, or too-long" '(
+ok "each After in the spec has no long-sentence or semicolon" '(
   tmp=$(mktemp -d); trap "rm -rf $tmp" EXIT
   n=$(python3 tests/lib/after_blocks.py "$tmp"); [ "$n" -ge 6 ] || exit 1
   for f in "$tmp"/after-*.md; do
-    hits=$(count --report --json "$f" | jq -r "[.breaks[].kind | select(. == \"long-sentence\" or . == \"semicolon\" or . == \"too-long\")] | length")
+    hits=$(count --json "$f" | jq -r "[.breaks[].kind | select(. == \"long-sentence\" or . == \"semicolon\")] | length")
     [ "$hits" -eq 0 ] || { echo "$f: $hits" >&2; exit 1; }
   done
 )'

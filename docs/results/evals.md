@@ -1,5 +1,7 @@
 # Eval results, version 0.2.0
 
+The texts changed after these runs: the word limit was removed. The new texts haven't been tested.
+
 Run on November 30, 2026. The replies came from Opus 5.5 at high effort, with Claude Code 2.1.332. The plugin was at commit 8f2bccd, which has the texts of 0.2.0. The graders were Fable 5.2 and Sonnet 5.5, with Claude Code 2.1.333.
 
 **The texts of 0.2.0 didn't pass.** Five of the six pass rules failed, and the sixth couldn't run.
@@ -30,7 +32,7 @@ Each setup answered 12 prompts twice and held one session of 15 messages. That's
 | Required facts lost, both graders agreeing | 19 | 9 | 6 |
 | Forbidden claims made, both graders agreeing | 1 | 0 | 0 |
 
-B lost facts in three of the 12 prompts, and every loss has the same shape. A short reply kept what to do and dropped the reason for it:
+B lost facts in three of the 12 prompts. Most of the losses dropped the reason for something, or a detail that it depends on:
 
 - The blocked report kept the deadline and dropped that it's the printer's. It did so in both runs.
 - The yes-or-no reply dropped the rule behind the answer, how long it applies, and what was asked but not answered. It did so in both runs.

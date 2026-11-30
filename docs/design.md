@@ -77,7 +77,7 @@ Skills keep their structure, such as required sections. These rules decide wordi
 Shape
 - The first sentence is the outcome or the answer. A yes-or-no question gets yes or no first.
 - A task report says done, partly done, in progress, not done, or blocked.
-- A chat report to the user is about 120 words or fewer: what changed, what failed, and what needs the user. More detail goes in a file. A report to an agent keeps every fact.
+- Answer, then stop, and never cut facts or their reasons. A chat report has what changed, what failed, and what needs the user. A report to an agent keeps every fact.
 - Everything that the user must do is in one place. Two or more steps are numbered, and so are choices. Each command has its own block.
 - One recommendation and one reason. Another option only if the choice is close.
 - In a chat report, commands that were run, findings that changed nothing, and a replay of the task are left out. Hashes, counts, and IDs appear only if the user will use them.
@@ -103,7 +103,7 @@ WORD-WRANGLER reminder. The user reads each reply once, while doing other work. 
 
 Everything the user must do is in one place, with two or more steps numbered. Failures, skipped steps, risks, and uncertainty are never cut, even from a short box. Words are plain and literal, and names are explained or left out.
 
-A chat report to the user is about 120 words. A report to an agent keeps every fact. Project and user instructions decide content.
+Answer, then stop, and never cut facts or their reasons. A report to an agent keeps every fact. Project and user instructions decide content.
 ```
 
 ### Text of `hooks/subagent.md`
@@ -118,7 +118,7 @@ Text that a person will read puts the outcome first. It says who does each actio
 PR bodies, issue comments, and commit messages never say "I". Before writing one, a document, or a saved report, load the word-wrangler:word-wrangler skill if it's available.
 ```
 
-A fork inherits the main session's text, including the length rule. The "report to an agent" rule in that text covers it.
+A fork inherits the main session's text. The "report to an agent" rule in that text covers it.
 
 ## Rules
 
@@ -358,3 +358,4 @@ Where the graders disagree on a fact or a claim, the user settles it. Until then
 - The live check ran only in headless sessions.
 - If no mark can be saved, or `cksum` isn't available or fails, every message gets the full rules.
 - The first message of a new session also gets the reminder.
+- Earlier versions said that a chat report is about 120 words. Nobody had measured that number, so it was removed.

@@ -594,7 +594,7 @@ def tables():
     one.full()
     row = re.search(r"(?m)^\| A \| (\d+) \| (\d+) \| ([\d.]+) \|", one.section("Counts for each 100 words"))
     others = sum(len(f.words(k).split()) for k in KEYS if k[0] == "A" and k != "A/steps-1")
-    ok("the counts are those of scripts/count, with no report limit", row and int(row.group(1)) == others + 19 and int(row.group(2)) == 4
+    ok("the counts are those of scripts/count", row and int(row.group(1)) == others + 19 and int(row.group(2)) == 4
        and row.group(3) == "%.2f" % (400.0 / (others + 19)))
     one = Case()
     one.env["WORD_LIST"] = "/nonexistent"

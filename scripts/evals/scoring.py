@@ -37,7 +37,7 @@ def counter():
 def count(text):
     """The words of a reply, and its breaks."""
     module, terms = counter()
-    return module.count(text.lstrip("﻿").replace("\r\n", "\n"), terms, False)
+    return module.count(text.lstrip("﻿").replace("\r\n", "\n"), terms)
 
 
 def whole(grade, entry):

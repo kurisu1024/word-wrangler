@@ -2,4 +2,4 @@ WORD-WRANGLER reminder. The user reads each reply once, while doing other work. 
 
 Everything the user must do is in one place, with two or more steps numbered. Failures, skipped steps, risks, and uncertainty are never cut, even from a short box. Words are plain and literal, and names are explained or left out.
 
-A chat report to the user is about 120 words. A report to an agent keeps every fact. Project and user instructions decide content.
+Answer, then stop, and never cut facts or their reasons. A report to an agent keeps every fact. Project and user instructions decide content.

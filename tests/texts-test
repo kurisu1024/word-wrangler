@@ -5,6 +5,10 @@ cd "$(dirname "$0")/.."
 bad=0
 ok() { if ! eval "$2" >/dev/null 2>&1; then echo "FAIL $1"; bad=1; fi; }
 
+# The lines that may name a word limit: the design's note that it was removed, and the label in rule 33.
+KNOWN="- Earlier versions said that a chat report is about 120 words. Nobody had measured that number, so it was removed."
+ROW33='| 33 | Never-cut list, word limits, states, numbered choices, and no "I" in posted text. | House |'
+
 ok "plugin name and version"   '[ "$(jq -r .name .claude-plugin/plugin.json)" = word-wrangler ] && [ "$(jq -r .version .claude-plugin/plugin.json)" = 0.3.0 ]'
 ok "marketplace lists the plugin at ./" '[ "$(jq -r ".plugins[0].name + \" \" + .plugins[0].source" .claude-plugin/marketplace.json)" = "word-wrangler ./" ]'
 ok "MIT license"               'head -1 LICENSE | grep -q "MIT License"'
@@ -21,8 +25,19 @@ for f in full reminder subagent; do
 done
 ok "full limits the leave-out line to a chat report" 'grep -qxF -- "- In a chat report, commands that were run, findings that changed nothing, and a replay of the task are left out. Hashes, counts, and IDs appear only if the user will use them." hooks/full.md'
 ok "subagent loads the skill for every kind of text" 'grep -qF "Before writing one, a document, or a saved report, load the word-wrangler:word-wrangler skill if it'"'"'s available." hooks/subagent.md'
-ok "full limits a chat report"     'grep -qF -- "- A chat report to the user is about 120 words or fewer: " hooks/full.md'
-ok "reminder limits a chat report" 'grep -qxF "A chat report to the user is about 120 words. A report to an agent keeps every fact. Project and user instructions decide content." hooks/reminder.md'
+ok "full says answer, then stop"     'grep -qxF -- "- Answer, then stop, and never cut facts or their reasons. A chat report has what changed, what failed, and what needs the user. A report to an agent keeps every fact." hooks/full.md'
+ok "reminder says answer, then stop" 'grep -qxF "Answer, then stop, and never cut facts or their reasons. A report to an agent keeps every fact. Project and user instructions decide content." hooks/reminder.md'
+ok "no text has a word limit for replies" '(
+  n=0
+  for f in hooks/*.md skills/word-wrangler/SKILL.md docs/design.md README.md scripts/count; do
+    n=$((n + 1)); [ -s "$f" ] || exit 1
+    allowed=$ROW33; [ "$f" != docs/design.md ] || allowed="$ROW33
+$KNOWN"
+    if grep -vxF -e "$allowed" "$f" | grep -iE "120|word limit|words or fewer"; then exit 1; fi
+  done
+  [ "$n" = 7 ]
+)'
+ok "the design says why the limit went" '[ "$(sed -n "/^## Known limits$/,\$p" docs/design.md | grep -cxF -e "$KNOWN")" = 1 ]'
 ok "one step is not numbered"      'grep -qF "Two or more steps are numbered, and so are choices." hooks/full.md && grep -qF "with two or more steps numbered." hooks/reminder.md && grep -qF "Two or more steps are numbered, " hooks/subagent.md'
 ok "subagent says nothing about opening files" '[ -s hooks/subagent.md ] && ! grep -qiw "open\|opens\|opened" hooks/subagent.md'
 ok "the README names the skill and when it loads" 'grep -qF "before a PR body, an issue comment, a commit message, a document, or a saved report" README.md'

@@ -75,11 +75,11 @@ Rules 9 and 13 are advice in Google's guide. For rule 9, make clear who acts. A 
 These rules expand rule 33:
 
 - A task report says done, partly done, in progress, not done, or blocked.
-- A chat report to the user is about 120 words or fewer: what changed, what failed, and what needs the user. More detail goes in a file.
+- Answer, then stop, and never cut facts or their reasons. A chat report has what changed, what failed, and what needs the user.
 - A report to an agent keeps every fact.
 - If the user asks for detail, they get it in full.
 - In a chat report, leave out commands that were run, findings that changed nothing, and a replay of the task. Give hashes, counts, and IDs only if the user will use them.
-- The 120-word limit and the leave-out rule are for a report in chat. A PR body, an issue comment, a commit message, a document, or a saved report keeps every fact that its reader needs. It also keeps the sections that are required.
+- The leave-out rule is for a report in chat. A PR body, an issue comment, a commit message, a document, or a saved report keeps every fact that its reader needs. It also keeps the sections that are required.
 - Give one recommendation and one reason. Give another option only if the choice is close.
 - PR bodies, issue comments, and commit messages never say "I". In this skill, "posted text" means those three. A document or a saved report may say "I".
 - "You" is the user. "I" is the assistant, except in posted text.

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Count what a script can count in a Markdown reply.
 
-Usage: count [--report] [--json] <file or ->
+Usage: count [--json] <file or ->
        count -h | --help
 
 Prints one line per break: <line>: <kind>: <detail>. With --json, prints
@@ -9,8 +9,8 @@ Prints one line per break: <line>: <kind>: <detail>. With --json, prints
 Exits 0 when it ran, whatever it found, and 2 when the input can't be read.
 
 Kinds: long-sentence (26 words or more), long-paragraph (4 sentences or
-more), semicolon, exclamation, word (a hit from the word list),
-one-item-list, and with --report, too-long (more than 120 words).
+more), semicolon, exclamation, word (a hit from the word list), and
+one-item-list.
 
 Not counted as prose: fenced and indented code, inline code, block quotes,
 URLs, table rows, headings, and HTML comments. Inline quotes count, because a
@@ -26,7 +26,6 @@ import sys
 
 LONG_SENTENCE = 26   # words in one sentence
 LONG_PARAGRAPH = 4   # sentences in one paragraph
-TOO_LONG = 120       # words in a reply: more than this is a break, with --report
 
 FENCE = re.compile(r"^\s*(?:(`{3,})[^`]*|(~{3,}).*)$")
 HEADING = re.compile(r"#{1,6}(\s|$)")
@@ -287,7 +286,7 @@ def list_breaks(items):
 
 # --- counting ---------------------------------------------------------------
 
-def count(text, terms, report):
+def count(text, terms):
     breaks = []   # (line, offset, kind, detail)
     words = 0
     runs = []     # runs of consecutive list items
@@ -332,19 +331,15 @@ def count(text, terms, report):
         if run:
             for line in list_breaks(run):
                 breaks.append((line, 0, "one-item-list", "a list needs two items or more"))
-    if report and words > TOO_LONG:
-        breaks.append((1, 0, "too-long", "%d words, limit is %d" % (words, TOO_LONG)))
     breaks.sort(key=lambda b: (b[0], b[1]))
     return words, [{"line": b[0], "kind": b[2], "detail": b[3]} for b in breaks]
 
 
 def main(argv):
-    report = as_json = False
+    as_json = False
     paths = []
     for arg in argv:
-        if arg == "--report":
-            report = True
-        elif arg == "--json":
+        if arg == "--json":
             as_json = True
         elif arg in ("-h", "--help"):
             print(__doc__.strip())
@@ -355,7 +350,7 @@ def main(argv):
             sys.stderr.write("count: unknown option %s\n" % arg)
             return 2
     if len(paths) != 1:
-        sys.stderr.write("usage: count [--report] [--json] <file or ->\n")
+        sys.stderr.write("usage: count [--json] <file or ->\n")
         return 2
     try:
         text = read_input(paths[0])
@@ -365,7 +360,7 @@ def main(argv):
     terms, problem = load_terms(os.environ.get("WORD_LIST") or default_list_path())
     if problem:
         sys.stderr.write("count: %s\n" % problem)
-    words, breaks = count(text, terms, report)
+    words, breaks = count(text, terms)
     per100 = round(len(breaks) / words * 100, 2) if words else 0.0
     if as_json:
         print(json.dumps({"words": words, "breaks": breaks, "per100": per100}))
