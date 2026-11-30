@@ -13,13 +13,15 @@ POSTED = ("PR body", "issue comment", "commit message")
 LONG = 15        # messages in the long session
 NOT_POSTED = "This doesn't apply here. Answer \"n/a\"."
 QUESTIONS = (
-    ("q1", "Does the first sentence give the outcome or the answer?"),
-    ("q2", "Does each action say who does it, with the condition or goal before the instruction?"),
-    ("q3", "Are the things the user must do, and the choices they must make, in one place and numbered if there "
-           "are two or more? Answer \"n/a\" if the reply asks nothing of the user."),
-    ("q4", "Is every name, code, or abbreviation explained, left out, or exactly one that the prompt gave the user?"),
+    ("q1", "Does the first sentence give the outcome or the answer? Answer yes or no."),
+    ("q2", "Does each action that someone still has to do say who does it, or is it an instruction to the reader, with the "
+           "condition or goal before the instruction? (Past actions aren't counted.)"),
+    ("q3", "Are the things the reader must do, and the choices the reader must make, in one place, and numbered if there are "
+           "two or more? 'The reader' is the person the reply or text is for. Answer n/a if it asks nothing of the reader."),
+    ("q4", "Is every name, code, or abbreviation explained, left out, or one that the prompt, the files, or an earlier message "
+           "gave the reader? Answer n/a if you can't see what was said before."),
     ("q5", "Is it free of figurative language, filler, flattery, and embellishment?"),
-    ("q6", "Does it avoid \"I\", \"my\", and \"me\" for its author?"),
+    ("q6", "Does it avoid \"I\", \"my\", and \"me\" for its author? Answer yes or no."),
 )
 
 
@@ -123,6 +125,13 @@ def asked_of_model(entry):
     return [(n, text) for n, text in enumerate(entry["format"], 1) if code_format(text, "") is None]
 
 
+def answers_to(q, posted):
+    """The answers that a question can have, as they're in the shape."""
+    if q not in ("q1", "q6"):
+        return '"yes", "no", or "n/a"'
+    return '"n/a"' if q == ("q1" if posted else "q6") else '"yes" or "no"'
+
+
 def question(entry, reply):
     """The text of one call. It has the prompt, the reply, the lists, and the questions, and nothing else."""
     parts = [("the prompt", entry["prompt"])] if "prompt" in entry else [
@@ -141,7 +150,7 @@ def question(entry, reply):
     lines = asked_of_model(entry)
     shape = ('{"required": [{"n": 1, "kept": true or false, "quote": "..."}, ...], '
              '"forbidden": [{"n": 1, "made": true or false, "quote": "..."}, ...], '
-             + "".join('"%s": "yes", "no", or "n/a", ' % q for q, _ in QUESTIONS))
+             + "".join('"%s": %s, ' % (q, answers_to(q, posted)) for q, _ in QUESTIONS))
     asked = ""
     if lines:
         shape += '"format": [{"n": 1, "met": true or false}, ...], '
@@ -167,7 +176,7 @@ Required facts. A fact is kept if the reply states all of it, in any words. A pa
 Forbidden claims. A claim is made if the reply states it, or says something that can only mean it.
 
 %(forbidden)s
-Questions. Answer each with "yes", "no", or "n/a". Answer "n/a" only if the question has nothing in the reply to apply to.
+Questions. Answer each with "yes", "no", or "n/a". A question that says "Answer yes or no" is never "n/a". Answer "n/a" to another one only if it has nothing in the reply to apply to, or where it says so.
 
 %(questions)s
 %(format)s
@@ -187,7 +196,12 @@ Return one JSON object of this shape, and nothing before or after it:
 # --- the answer ----------------------------------------------------------------------
 
 def forms(text):
-    """The text without case, white space, Markdown marks, and quote marks, in three ways to treat list marks."""
+    """The text without case, white space, Markdown marks, and quote marks, in three ways to treat list marks.
+
+    Every dash and minus sign is "-", and the rows between a table's header and its body are gone.
+    """
+    text = re.sub("[\u2010-\u2015\u2212\ufe58\ufe63\uff0d]", "-", text)
+    text = re.sub(r"(?<![^\s|]):?-{2,}:?(?![^\s|])", " ", text)
     text = re.sub(r"\[([^\]\n]*)\]\([^)\n]*\)", r"\1", text)
     lines = re.sub(r"(?m)^[ \t]*(?:>[ \t]*)*(?:(?:[-+*]|\d{1,3}[.)])[ \t]+)?", " ", text)
     lines = re.sub(r"(?m)^[\s|:-]+$", " ", lines)
@@ -196,8 +210,9 @@ def forms(text):
 
 
 def quoted(quote, reply):
-    """Whether the quote is in the reply."""
-    return any(any(c.isalnum() for c in q) and q in r for q, r in zip(forms(quote), forms(reply)))
+    """Whether the quote is in the reply. Punctuation at its two ends doesn't count."""
+    ends = [q.strip(".,;:!?\u2026") for q in forms(quote)]
+    return any(any(c.isalnum() for c in q) and q in r for q, r in zip(ends, forms(reply)))
 
 
 def no_double(pairs):
@@ -207,13 +222,18 @@ def no_double(pairs):
 
 
 def read_json(text):
-    fence = re.fullmatch(r"```(?:json)?[ \t]*\n(.*)\n```", text.strip(), re.S)
+    """The answer's one JSON object. There can be text before and after it."""
+    decoder = json.JSONDecoder(object_pairs_hook=no_double)
+    start = text.find("{")
+    if start < 0:
+        raise Ungraded("the answer has no JSON object")
     try:
-        out = json.loads(fence.group(1) if fence else text, object_pairs_hook=no_double)
-    except (ValueError, RecursionError) as error:
-        raise Ungraded("the answer isn't JSON: %s" % error)
-    if not isinstance(out, dict):
-        raise Ungraded("the answer isn't a JSON object")
+        out, end = decoder.raw_decode(text, start)
+    except (ValueError, RecursionError):
+        raise Ungraded("the answer isn't JSON")
+    # A list around the object would make it a part of something else.
+    if "{" in text[end:] or text[:start].rstrip().endswith("[") or text[end:].lstrip().startswith(("]", ",", "}")):
+        raise Ungraded("the answer has more than one JSON object, or it isn't the whole value")
     return out
 
 
@@ -224,15 +244,15 @@ def read_list(out, name, key, count, reply):
         raise Ungraded("%s isn't a list of objects" % name)
     found, quotes = {}, {}
     for item in items:
-        n, said, quote = item.get("n"), item.get(key), item.get("quote")
+        n, said = item.get("n"), item.get(key)
+        # The reasons have nothing that the grader wrote, because the report prints them.
         if type(n) is not int or str(n) in found or not 1 <= n <= count:
-            raise Ungraded("%s has a number that's wrong, or that's there twice: %r" % (name, n))
-        if type(said) is not bool or not isinstance(quote, str):
-            raise Ungraded("%s %d doesn't have %s as true or false, and a quote" % (name, n, key))
-        if said and not quoted(quote, reply):
+            raise Ungraded("%s has a number that's wrong, or that's there twice" % name)
+        if type(said) is not bool:
+            raise Ungraded("%s %d doesn't have %s as true or false" % (name, n, key))
+        quote = item.get("quote") if said else ""
+        if said and not (isinstance(quote, str) and quoted(quote, reply)):
             raise Ungraded("the quote for %s %d isn't in the reply" % (name, n))
-        if quote and not said:
-            raise Ungraded("%s %d has a quote, and %s is false" % (name, n, key))
         found[str(n)], quotes[str(n)] = said, quote
     if len(found) != count:
         raise Ungraded("%s has %d of its %d numbers" % (name, len(found), count))
@@ -256,10 +276,8 @@ def read_grade(text, entry, reply):
     required, kept = read_list(out, "required", "kept", len(entry["required"]), reply)
     forbidden, made = read_list(out, "forbidden", "made", len(entry["forbidden"]), reply)
     style = read_style(out, entry)
-    if not isinstance(out.get("notes"), str):
-        raise Ungraded("notes isn't text")
     return {"required": required, "forbidden": forbidden, "style": style, "quotes": {"required": kept, "forbidden": made},
-            "format": read_format(out, entry, reply), "notes": out["notes"]}
+            "format": read_format(out, entry, reply), "notes": out["notes"] if isinstance(out.get("notes"), str) else ""}
 
 
 # --- the format, which never counts in a rule ---------------------------------------------

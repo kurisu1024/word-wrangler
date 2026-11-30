@@ -277,30 +277,63 @@ def rule_5(board):
     return NOT_RUN if open_ones or not total else PASSED, text
 
 
-def to_settle(board):
-    """The open disagreements that a rule depends on, and the other ones."""
-    needed = {f.key for f in board.of("B") if f.value is None} | {f.key for f in rule_4_open(board)}
-    open_ones = [f for f in board.facts.values() if f.value is None]
-    return [f for f in open_ones if f.key in needed], [f for f in open_ones if f.key not in needed]
-
-
 # --- the blind read ------------------------------------------------------------------------
+
+def required_of(board, key):
+    return [f for f in board.facts.values() if f.reply.key == key and f.kind == "required"]
+
+
+def open_facts(board, key):
+    return [f for f in required_of(board, key) if f.value is None]
+
+
+def could_be_used(board, key):
+    """Whether a reply can be in a pair, if its disagreements are settled as kept."""
+    return key not in board.problems and not NAMES_RULES.search(board.replies[key].text) and \
+        not any(f.wrong for f in required_of(board, key))
+
 
 def usable(board, key):
     """Whether a reply can be in a pair: it lost no fact, and it doesn't name its rules."""
-    return key not in board.problems and not NAMES_RULES.search(board.replies[key].text) and \
-        all(f.value is True for f in board.facts.values() if f.reply.key == key and f.kind == "required")
+    return could_be_used(board, key) and not open_facts(board, key)
+
+
+def candidates(board):
+    """The prompts that a pair can have. Posted text and the long session can't be in one."""
+    return [e for e in board.entries if e["id"] != "long" and e["kind"] not in POSTED]
 
 
 def eligible(board):
     """The prompts that can be in a pair, with the runs that can."""
     found = {}
-    for entry in board.entries:
-        if entry["id"] != "long" and entry["kind"] not in POSTED:
-            runs = {s: [n for n in (1, 2) if usable(board, "%s/%s-%d" % (s, entry["id"], n))] for s in "AB"}
-            if runs["A"] and runs["B"]:
-                found[entry["id"]] = runs
+    for entry in candidates(board):
+        runs = {s: [n for n in (1, 2) if usable(board, "%s/%s-%d" % (s, entry["id"], n))] for s in "AB"}
+        if runs["A"] and runs["B"]:
+            found[entry["id"]] = runs
     return found
+
+
+def blocking(board, pairs):
+    """The disagreements that keep a reply out of the pairs: of a pair that's made, or while there are too few prompts."""
+    if pairs:
+        keys = [pair_key(p, s) for p in pairs for s in "AB"]
+        return [f for k in keys for f in open_facts(board, k)]
+    found = []
+    for entry in candidates(board) if len(eligible(board)) < PAIRS else []:
+        # A run that can be used after its disagreements are settled.
+        runs = {s: [k for k in board.keys(s, entry["id"]) if could_be_used(board, k)] for s in "AB"}
+        if runs["A"] and runs["B"]:
+            for s in "AB":
+                if not any(usable(board, k) for k in runs[s]):
+                    found += [f for k in runs[s] for f in open_facts(board, k)]
+    return found
+
+
+def to_settle(board, pairs):
+    """The open disagreements that a rule depends on, and the other ones."""
+    needed = {f.key for f in board.of("B") if f.value is None} | {f.key for f in rule_4_open(board) + blocking(board, pairs)}
+    open_ones = [f for f in board.facts.values() if f.value is None]
+    return [f for f in open_ones if f.key in needed], [f for f in open_ones if f.key not in needed]
 
 
 def waiting_for(board):
@@ -319,11 +352,17 @@ def pair_key(pair, setup):
     return "%s/%s-%d" % (setup, pair["prompt"], pair["run"][setup])
 
 
+def no_pairs(board):
+    """Why the pairs can't be made, or None if they can."""
+    if waiting_for(board):
+        return "%d replies of A and B have no grade yet" % len(waiting_for(board))
+    ready = len(eligible(board))
+    return "%d prompts can be in a pair, and %d are needed" % (ready, PAIRS) if ready < PAIRS else None
+
+
 def rule_6(board, pairs, picks):
-    if not pairs and waiting_for(board):
-        return NOT_RUN, "%d replies of A and B have no grade yet" % len(waiting_for(board))
     if not pairs:
-        return NOT_RUN, "%d prompts can be in a pair, and %d are needed" % (len(eligible(board)), PAIRS)
+        return NOT_RUN, no_pairs(board) or "the pairs aren't made yet, and report --pairs-only makes them"
     gone = sorted({p["prompt"] for p, s in itertools.product(pairs, "AB") if not usable(board, pair_key(p, s))})
     if gone:
         return NOT_RUN, "a reply in a pair can't be used: %s" % ", ".join(gone)

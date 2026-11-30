@@ -122,6 +122,7 @@ def command_for(options):
 
 
 def send(reply, command, number, job):
+    """One call, and what it gave: the answer, and its grade, or the reason that there's none."""
     job.calls.check_cost()
     job.manifest.check_now()
     with tempfile.TemporaryDirectory(prefix="work-", dir=job.temp) as cwd:
@@ -131,30 +132,31 @@ def send(reply, command, number, job):
     if claude_call.account_error(answer):
         job.calls.add(what, answer, "account error")
         raise Stopped("an account or connection error at %s, so it has no grade: %s" % (reply.key, describe(answer)))
-    job.calls.add(what, answer, answer["status"])
-    return answer
+    # The reasons have nothing that the grader wrote, which can have pieces of the reply. The report prints them.
+    grade, why = None, "the call failed: " + ", ".join(answer["why"])
+    if answer["status"] != "failed":
+        try:
+            grade, why = grading.read_grade(answer["reply"], reply.entry, reply.text), None
+        except grading.Ungraded as reason:
+            why = str(reason)
+    job.calls.add(what, answer, "graded" if grade else "failed" if answer["status"] == "failed" else "ungraded")
+    return answer, grade, why
 
 
 def make(reply, command, job):
     """The grade of a reply, after one or two calls. The last call's status comes with it."""
-    grade = {"reply": reply.key, "reply_sha256": reply.sha256, "grader": job.grader, "model": job.model, "status": "ungraded",
-             "why": [], "required": {}, "forbidden": {}, "style": {}, "quotes": {}, "format": {}, "notes": "",
-             "cost_usd": 0, "output": ""}
+    result = {"reply": reply.key, "reply_sha256": reply.sha256, "grader": job.grader, "model": job.model, "status": "ungraded",
+              "why": [], "required": {}, "forbidden": {}, "style": {}, "quotes": {}, "format": {}, "notes": "",
+              "cost_usd": 0, "answers": []}
     for number in (1, 2):
-        answer = send(reply, command, number, job)
-        grade["cost_usd"] += answer["cost_usd"] or 0
-        if answer["status"] == "failed":
-            # Without what the grader wrote, which can have pieces of the reply. The report prints this.
-            grade["why"].append("the call failed: " + ", ".join(answer["why"]))
-            grade["output"] = answer["reply"] or answer["stderr"] or answer["stdout"]
-            continue
-        try:
-            grade.update(grading.read_grade(answer["reply"], reply.entry, reply.text), status="graded", why=[], output="")
+        answer, grade, why = send(reply, command, number, job)
+        result["cost_usd"] += answer["cost_usd"] or 0
+        result["answers"].append(answer["reply"] or answer["stderr"] or answer["stdout"])
+        if grade:
+            result.update(grade, status="graded", why=[])
             break
-        except grading.Ungraded as reason:
-            grade["why"].append(str(reason))
-            grade["output"] = answer["reply"]
-    return grade, answer["status"]
+        result["why"].append(why)
+    return result, answer["status"]
 
 
 def make_all(todo, command, job):

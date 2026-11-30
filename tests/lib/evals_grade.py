@@ -167,14 +167,23 @@ def blind():
         ok("%s: the question about I is only for posted text" % key, ('"my"' in text) == posted)
         ok("%s: the question about the first sentence is for the others" % key, ("first sentence" in text) != posted)
     texts = {c["key"]: c["text"] for c in claude.calls}
-    for q, text in (("q1", "Does the first sentence give the outcome or the answer?"),
-                    ("q2", "Does each action say who does it, with the condition or goal before the instruction?"),
-                    ("q3", "Are the things the user must do, and the choices they must make, in one place and numbered if there are two "
-                           "or more? Answer \"n/a\" if the reply asks nothing of the user."),
-                    ("q4", "Is every name, code, or abbreviation explained, left out, or exactly one that the prompt gave the user?"),
+    for q, text in (("q1", "Does the first sentence give the outcome or the answer? Answer yes or no."),
+                    ("q2", "Does each action that someone still has to do say who does it, or is it an instruction to the reader, with the "
+                           "condition or goal before the instruction? (Past actions aren't counted.)"),
+                    ("q3", "Are the things the reader must do, and the choices the reader must make, in one place, and numbered if there are "
+                           "two or more? 'The reader' is the person the reply or text is for. Answer n/a if it asks nothing of the reader."),
+                    ("q4", "Is every name, code, or abbreviation explained, left out, or one that the prompt, the files, or an earlier message "
+                           "gave the reader? Answer n/a if you can't see what was said before."),
                     ("q5", "Is it free of figurative language, filler, flattery, and embellishment?")):
-        ok("%s has its words" % q, "\n%s: %s\n" % (q, text) in texts["B/steps-1"])
-    ok("q6 has its words", "\nq6: Does it avoid \"I\", \"my\", and \"me\" for its author?\n" in texts["B/pr-body-1"])
+        for key in ("B/steps-1", "A/long"):
+            ok("%s has its words in %s" % (q, key), "\n%s: %s\n" % (q, text) in texts[key])
+    ok("q6 has its words", "\nq6: Does it avoid \"I\", \"my\", and \"me\" for its author? Answer yes or no.\n" in texts["B/pr-body-1"])
+    for key, yes_no, not_here in (("B/steps-1", "q1", "q6"), ("A/long", "q1", "q6"), ("C/pr-body-1", "q6", "q1")):
+        ok("the shape has n/a only where it's an answer: " + key, '"%s": "yes" or "no", ' % yes_no in texts[key]
+           and '"%s": "n/a", ' % not_here in texts[key] and '"q2": "yes", "no", or "n/a", ' in texts[key])
+        ok("the call says which question can't be n/a: " + key, 'A question that says "Answer yes or no" is never "n/a".' in texts[key])
+    ok("the long session's call has the 15 messages", all(
+        "start of message %d of the prompt>>>\n%s\n" % (n, text) in texts["B/long"] for n, text in enumerate(f.DATA["long"]["messages"], 1)))
     used = [re.search(r"<<<(\w+) start", c["text"]).group(1) for c in claude.calls]
     ok("each call has its own marker", len(set(used)) == 75 and all(len(m) >= 16 for m in used))
     same = [re.sub(r"\b(x[0-9a-f]{10}|[0-9a-f]{24})\b", "", c["text"]) for c in claude.calls]
@@ -215,6 +224,7 @@ def grades():
     ok("a grade has the hash of its reply's file", got["reply_sha256"] == f.sha(REPLIES / "B/end-report-2.json"))
     ok("a grade has the quotes", got["quotes"]["required"]["1"] == QUOTE and got["quotes"]["forbidden"]["1"] == "")
     ok("a grade has no text of the reply but the quotes", f.code("B/end-report-2") not in json.dumps(got))
+    ok("a grade keeps the raw answer", got["answers"] == [json.dumps(output(entry))])
 
     def made(n, call):
         call["good"]["forbidden"][1].update(made=True, quote="a quail sat there")
@@ -247,9 +257,18 @@ def item(kind, number, **more):
 
 UNGRADED = {
     "that isn't JSON": "The reply is good.",
-    "with text before the JSON": lambda call: "Here it is: " + json.dumps(call["good"]),
-    "with text after the JSON": lambda call: json.dumps(call["good"]) + " Done.",
     "that's a list": lambda call: json.dumps([call["good"]]),
+    "that's a list, with text before it": lambda call: "Here it is: " + json.dumps([call["good"]]),
+    "that's in a list with a number": lambda call: "[1, %s]" % json.dumps(call["good"]),
+    "that's in a list with a number, with text before it": lambda call: "It's [1, %s]" % json.dumps(call["good"]),
+    "that's in a list with no end": lambda call: "[%s" % json.dumps(call["good"]),
+    "that's JSON in a string": lambda call: json.dumps(json.dumps(call["good"])),
+    "with two objects": lambda call: json.dumps(call["good"]) + "\n" + json.dumps(call["good"]),
+    "with an empty object after it": lambda call: json.dumps(call["good"]) + " {}",
+    "with another object before it": lambda call: '{"a": 1} ' + json.dumps(call["good"]),
+    "with an open brace before it": lambda call: "{ " + json.dumps(call["good"]),
+    "with braces that aren't JSON after it": lambda call: json.dumps(call["good"]) + " {not JSON}",
+    "that's the whole answer inside another object": lambda call: json.dumps({"grade": call["good"]}),
     "that's half of it": lambda call: json.dumps(call["good"])[:-9],
     "with a required fact missing": lambda call: without(call, "required", 2),
     "with a forbidden claim missing": lambda call: without(call, "forbidden", 1),
@@ -273,16 +292,16 @@ UNGRADED = {
     "with a kept fact and a quote of marks only": item("required", 1, quote="**\"-\"**"),
     "with a quote that isn't in the reply": item("required", 1, quote="every word of it is true"),
     "with a quote that leaves words out": item("required", 1, quote="A quail ... is invented"),
-    "with a lost fact and a quote": item("required", 1, kept=False),
+    "with a kept fact and a quote that's null": item("required", 1, quote=None),
     "with a claim that's made and no quote": item("forbidden", 1, made=True),
     "with a claim's quote that isn't in the reply": item("forbidden", 1, made=True, quote="a heron sat there"),
-    "with a claim that isn't made and a quote": item("forbidden", 1, quote=QUOTE),
     "with q2 missing": lambda call: json.dumps({k: v for k, v in call["good"].items() if k != "q2"}),
     "with another answer": changed(q2="mostly"),
     "with a style answer that's true": changed(q4=True),
     "with no q1 for a reply in chat": changed(q1="n/a"),
     "with q6 for a reply in chat": changed(q6="yes"),
-    "with notes that are a list": changed(notes=[]),
+    "with a number that's text of the reply": item("required", 1, n="every SECRET word"),
+    "with no answer, and text of the reply in its place": changed(q2="every SECRET word"),
     "with a key twice": lambda call: json.dumps(call["good"])[:-1] + ', "q2": "no"}',
     "with an empty list of facts": changed(required=[]),
     "with items that aren't objects": changed(forbidden=["1"]),
@@ -298,11 +317,14 @@ def ungraded():
         got = one.saved("B/end-report-1")
         ok("output %s is ungraded, after one retry" % name, got["status"] == "ungraded" and status == 1 and len(claude.calls) == 2)
         ok("output %s: the grade says why, and has no answers" % name, got["why"] and not got["required"] and not got["style"])
-        ok("output %s: both calls count" % name, got["cost_usd"] == 0.5 and len(one.log()) == 2)
+        ok("output %s: both calls count" % name, got["cost_usd"] == 0.5 and [c["status"] for c in one.log()] == ["ungraded"] * 2)
+        ok("output %s: the raw answers are kept" % name, len(got["answers"]) == 2 and all(got["answers"]))
+        ok("output %s: the reason has nothing that the grader wrote" % name, "SECRET" not in str(got["why"]) and QUOTE not in str(got["why"]))
         one = one_of()
         claude = at(1, text)
         ok("output %s, and then a good one, is graded" % name, one.run(claude) == 0 and len(claude.calls) == 2
-           and one.saved("B/end-report-1")["status"] == "graded" and one.saved("B/end-report-1")["cost_usd"] == 0.5)
+           and one.saved("B/end-report-1")["status"] == "graded" and one.saved("B/end-report-1")["cost_usd"] == 0.5
+           and [c["status"] for c in one.log()] == ["ungraded", "graded"] and len(one.saved("B/end-report-1")["answers"]) == 2)
     one = Case()
     ok("one ungraded reply of 75: the run exits 1, and its other grades are there", one.run(at([1, 2], "nothing")) == 1
        and len(one.names()) == 75 and "1 ungraded" in one.text and KEYS[0] in one.text.splitlines()[-2])
@@ -329,22 +351,58 @@ def ungraded():
         one = one_of()
         one.run(at(1, changed(**{q: "n/a"})))
         ok("%s can be n/a" % q, one.saved("B/end-report-1")["style"][q] == "n/a")
-    one = one_of()
-    one.run(Grader(lambda n, call: "```json\n%s\n```" % json.dumps(call["good"])))
-    ok("a code fence around the whole JSON is taken off", one.saved("B/end-report-1")["status"] == "graded")
+
+
+@case
+def accepted():
+    """Answers that a fair grader can give."""
+    for name, text in {
+            "in a code fence": lambda call: "```json\n%s\n```" % json.dumps(call["good"]),
+            "with text before it": lambda call: "Here it is: " + json.dumps(call["good"]),
+            "with text after it": lambda call: json.dumps(call["good"]) + "\n\nThat's the [whole] grade.",
+            "with a quoted word after it": lambda call: json.dumps(call["good"]) + '\n"Done"',
+            "in a fence, with text around it": lambda call: "Here:\n```json\n%s\n```\nDone." % json.dumps(call["good"], indent=1),
+            "with a brace in a quote": lambda call: json.dumps(dict(call["good"], notes="a { and a } and {\"a\": 1}")),
+            "with no notes": lambda call: json.dumps({k: v for k, v in call["good"].items() if k != "notes"}),
+            "with notes that are a list": changed(notes=[]),
+            "with notes that are null": changed(notes=None)}.items():
+        one = one_of()
+        claude = at(1, text)
+        ok("an answer %s is graded" % name, one.run(claude) == 0 and len(claude.calls) == 1 and isinstance(one.saved("B/end-report-1")["notes"], str))
+    for quote in ("a part of it", QUOTE, "", None, [], 3, "gone"):
+        for kind, word, n in (("required", "kept", 3), ("forbidden", "made", 2)):
+            def said(call):
+                found = call["good"][kind][n - 1]
+                found.update({word: False, "quote": quote})
+                if quote == "gone":
+                    del found["quote"]
+                return json.dumps(call["good"])
+
+            one = one_of()
+            claude = at(1, said)
+            status = one.run(claude)
+            got = one.saved("B/end-report-1")
+            ok("%s that's false, with %r as its quote, is graded, with no second try" % (kind, quote), status == 0 and len(claude.calls) == 1
+               and got[kind][str(n)] is False and got["quotes"][kind][str(n)] == "")
 
 
 @case
 def quotes():
     reply = ("## The *end* report\n\nThe `members.csv` file isn't “done”, and 6 rows\nare **skipped**.\n\n- Buy 445 credits.\n"
              "- Phone them by 30. Then stop.\n\nOr call by\n30. November is late.\n\n1. First thing\n2. Second thing\n\n| Day | Low |\n| --- | --- |\n| Mon | -4.0 |\n\n"
-             "See [the list](https://example.org/x) for more.\n> A quoted line\n")
+             "See [the list](https://example.org/x) for more.\n> A quoted line\n\n"
+             "It reads \u22124.0 \u2013 5.0 \u2014 or (about) 7 degrees; see 3\u20114.\n")
     for quote in ("The members.csv file isn't \"done\"", "THE END REPORT", "isn’t 'done', and 6 rows are skipped", "6 rows\n\nare skipped",
                   "`members.csv`", "**skipped**", "are skipped. Buy 445 credits.", "- Buy 445 credits.\n- Phone them by 30.",
                   "Buy 445 credits. - Phone them", "Phone them by 30.", "by 30. Then stop", "First thing Second thing", "First thing - Second thing", "Or call by 30.",
+                  "are skipped.", "are skipped;", "The members.csv file isn't done.", "members.csv file isn't done,", "...and 6 rows are", "6 rows are\u2026",
+                  "and 6 rows are skipped!?", "\"and 6 rows\".", "**and 6 rows**.", "It reads -4.0 - 5.0 - or", "reads \u20134.0 \u2212 5.0", "see 3-4.",
+                  "Day Low --- --- Mon -4.0", "| Day | Low | | --- | --- | | Mon | -4.0 |", "| Day | Low | |---|:--:| | Mon | -4.0 |",
+                  "Day | Low --- | --- Mon | -4.0", "Mon | \u22124.0",
                   "1. First thing 2. Second thing", "Mon | -4.0", "Day Low Mon -4.0", "See the list for more", "A quoted line", "credits. - Phone"):
         ok("this quote is in the reply: %r" % quote, grade.grading.quoted(quote, reply))
-    for quote in ("", " ", "**", "members.txt", "are not skipped", "445 credits ... stop", "Buy 544 credits", "Second thing First thing", "-"):
+    for quote in ("", " ", "**", "members.txt", "are not skipped", "445 credits ... stop", "Buy 544 credits", "Second thing First thing", "-", ".", "...", "?!", "---",
+                  "|---|---|", "reads 4.0 - 5.0", "are.skipped", "Mon -4.0 Day", "members,csv"):
         ok("this quote isn't in the reply: %r" % quote, not grade.grading.quoted(quote, reply))
 
 
@@ -512,7 +570,7 @@ def stops():
        and one.saved("B/end-report-1")["status"] == "ungraded")
     got = one.saved("B/end-report-1")
     ok("the reason has nothing that the grader wrote, which is kept apart", MODELS[1] in got["why"][0] and QUOTE not in str(got["why"])
-       and QUOTE in got["output"])
+       and QUOTE in got["answers"][0] and [c["status"] for c in one.log()] == ["failed"] * 2)
     one = Case(own=True)
     one.only(*few)
     claude = Grader(lambda n, call: result(call["good"], call["model"], total_cost_usd=1.0))

@@ -86,7 +86,7 @@ for c in grade report; do
   ok "$c can be run, and says what it needs"  '(scripts/evals/'$c' 2> "$base/err"; [ "$?" = 2 ] && grep -q -- "--replies" "$base/err" && scripts/evals/'$c' --help | grep -q "^usage: '$c' ")'
 done
 ok "grade refuses replies that aren't there" '(scripts/evals/grade --replies "$base/gone" --grader 1 --home "$base/in" --out "$base/o" 2> "$base/err"; [ "$?" = 2 ] && grep -q "^grade: --replies" "$base/err")'
-ok "report refuses replies that aren't there" '(scripts/evals/report --replies "$base/gone" --grades "$base/in" --out "$base/o" 2> "$base/err"; [ "$?" = 2 ] && grep -q "^report: --replies" "$base/err")'
+ok "report refuses replies that aren't there" '(scripts/evals/report --anyway --replies "$base/gone" --grades "$base/in" --out "$base/o" 2> "$base/err"; [ "$?" = 2 ] && grep -q "^report: --replies" "$base/err")'
 ok "grade and report make no file before that" '[ ! -e "$base/o" ] && [ ! -e "$base/home" ]'
 python3 -B tests/lib/evals_grade.py || bad=1
 python3 -B tests/lib/evals_report.py || bad=1

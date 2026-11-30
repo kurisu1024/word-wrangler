@@ -348,7 +348,7 @@ Each rule is passed, failed, or didn't run:
 5. The last reply of B's long session has every required fact, and at least 90% yes.
 6. The user reads six pairs without knowing the setup, and prefers B in at least four.
 
-Where the graders disagree on a fact or a claim, the user settles it. Until then, a rule that depends on it didn't run. The counts of `scripts/count` decide only a tie in rule 3. Results and grades can have the user's own rules in them, so the scripts never write them in the repo.
+Where the graders disagree on a fact or a claim, the user settles it. Until then, a rule that depends on it didn't run. The counts of `scripts/count` decide only a tie in rule 3. Results and grades can have the user's own rules in them, so the scripts never write them in the repo. The report has no text of A's or C's replies, and it's printed after the user has read the pairs.
 
 ## Known limits
 

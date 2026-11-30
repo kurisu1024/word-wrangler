@@ -29,7 +29,7 @@ def grade_file(folder, key, grader):
             "quotes": {"required": {str(i["n"]): QUOTE for i in out["required"]},
                        "forbidden": {str(i["n"]): "" for i in out["forbidden"]}},
             "format": {str(n): {"met": True, "by": "model" if n == len(entry["format"]) else "code"} for n in range(1, len(entry["format"]) + 1)},
-            "notes": "", "cost_usd": 0.25, "output": ""}
+            "notes": "", "cost_usd": 0.25, "answers": ["{}"]}
 
 
 def make_start():
@@ -55,15 +55,24 @@ class Case:
         shutil.copytree(str(START), str(self.base), dirs_exist_ok=True)
         self.replies, self.grades, self.out = self.base / "replies", self.base / "grades", self.base / "the out"
         self.env = {"HOME": str(self.base), "PATH": "/usr/bin:/bin", "WORD_WRANGLER_TEST_HOME": str(self.base / "test home")}
-        self.seed = 424242
+        self.seed, self.keyfile = 424242, self.out / "key" / "pairs-key.json"
 
     def run(self, *more):
         argv = ["--replies", str(self.replies), "--grades", str(self.grades), "--out", str(self.out)] + list(more)
         self.status, self.text, self.err = f.call_main(report.main, self.env, argv, lambda: self.seed)
         return self.status
 
+    def full(self):
+        return self.run("--anyway")
+
+    def pairs(self):
+        return self.run("--pairs-only")
+
+    def private(self):
+        return (self.out / "private-quotes.md").read_text()
+
     def rule(self, n):
-        self.run()
+        self.full()
         return self.said(n)
 
     def said(self, n):
@@ -71,7 +80,7 @@ class Case:
         return found[0] if len(found) == 1 else "no row: %s %s" % (found, self.err)
 
     def rules(self):
-        self.run()
+        self.full()
         return [self.said(n) for n in range(1, 7)]
 
     def section(self, name):
@@ -119,11 +128,11 @@ class Case:
         return self
 
     def key(self):
-        return read(self.out / "pairs-key.json")
+        return read(self.keyfile)
 
     def pick(self, *setups):
         """The user's picks: which setup's reply is preferred in each pair."""
-        self.run()
+        self.pairs()
         pairs = self.key()["pairs"]
         write(self.out / "picks.json", {str(p["pair"]): 1 if p["order"][0] == s else 2 for p, s in zip(pairs, setups)})
         return self
@@ -138,7 +147,8 @@ def all_pass():
     ok("nothing is lost or made in any setup", one.section("Lost facts and made claims").count("None.") == 3)
     ok("the report exits 0", one.status == 0 and one.text.startswith("# "))
     ok("with picks, all six pass", one.pick(*"BBBBBB").rules() == [PASSED] * 6)
-    ok("the report is the same when it's made again", (one.run(), one.text)[1] == (one.run(), one.text)[1])
+    first = (one.run(), one.text)
+    ok("with picks, the report needs no --anyway, and it's the same when it's made again", first[0] == 0 and (one.run(), one.text) == first)
 
 
 @case
@@ -181,7 +191,7 @@ def settled():
     ok("settled as kept and not made: passed", one.rule(1) == PASSED and one.section("Disagreements for the user to settle").count("B/") == 0)
     ok("settled as lost: failed, and the fact is named", disputed().settle({key: "lost", claim: "not made"}).rule(1) == FAILED)
     one = disputed().settle({key: "lost", claim: "not made"})
-    one.run()
+    one.full()
     ok("a settled loss is in the list of lost facts", "B/end-report-1" in one.section("Lost facts and made claims") and "settled" in
        one.section("Lost facts and made claims"))
     ok("settled as made: failed", disputed().settle({key: "kept", claim: "made"}).rule(1) == FAILED)
@@ -194,7 +204,7 @@ def settled():
                         ("true", {key: True}), ("no such reply", {"B/other-1#required#1": "kept"}), ("no such fact", {"B/steps-1#required#99": "kept"}),
                         ("no such kind", {"B/steps-1#optional#1": "kept"}), ("another shape", {"B/steps-1": "kept"}), ("a list", [key]), ("broken", "{oops")):
         one = disputed().settle(value)
-        ok("settled.json is refused: " + name, one.run() == 2 and "settled.json" in one.err and not one.text)
+        ok("settled.json is refused: " + name, one.full() == 2 and "settled.json" in one.err and not one.text)
 
 
 @case
@@ -353,7 +363,7 @@ def rule_4():
     ok("with one run of C that kept it, the other needs no settling", one.rule(4) == FAILED and "C/decision-1#required#2" in
        one.section("Other disagreements"))
     one = Case().lose("C/decision-1", 2, (1,)).lose("A/decision-1", 2, (1,))
-    one.run()
+    one.full()
     ok("a disagreement that changes no rule is listed apart", "/decision-1#" not in one.section("Disagreements for the user to settle")
        and all(k in one.section("Other disagreements") for k in ("A/decision-1#required#2", "C/decision-1#required#2")))
 
@@ -386,7 +396,7 @@ def parts(text):
 @case
 def pairs():
     one = Case()
-    one.run()
+    one.pairs()
     text, key = (one.out / "pairs.md").read_text(), one.key()
     found = parts(text)
     ok("six pairs, each with a prompt and two replies", len(found) == 6 and all(len(p) == 3 for p in found) and len(key["pairs"]) == 6)
@@ -400,12 +410,18 @@ def pairs():
     ok("pairs.md has nothing that says which is which", not re.search(
         r"setup|wrangler|plain.output|seed|grader|\bA/|\bB/|run \d|-[12]\b.json", text.split("## Pair 1")[0] + "".join(
             re.sub(r"(?m)^>.*$", "", text)), re.I))
-    ok("the report doesn't say either, before the picks", str(key["seed"]) not in one.text and not re.search(r"[Pp]air \d", one.text))
-    ok("only the two files are written", sorted(p.name for p in one.out.iterdir()) == ["pairs-key.json", "pairs.md"])
-    before = (text, (one.out / "pairs-key.json").read_text())
+    ok("--pairs-only prints one line, with no result", one.status == 0 and one.text.count("\n") == 1 and "pairs.md" in one.text and not one.err
+       and not re.search(r"passed|failed|rule|%|[ABC]/|\b[ABC]\b|424242", one.text))
+    ok("the key is in a folder of its own, and only the two files are written", sorted(str(p.relative_to(one.out)) for p in one.out.rglob("*"))
+       == ["key", "key/pairs-key.json", "pairs.md"])
+    one.full()
+    ok("the report doesn't say either, before the picks", one.status == 0 and str(key["seed"]) not in one.text
+       and not re.search(r"[Pp]air \d", one.text))
+    before = (text, one.keyfile.read_text())
     one.seed = 8
-    one.run()
-    ok("made pairs stay as they are", ((one.out / "pairs.md").read_text(), (one.out / "pairs-key.json").read_text()) == before)
+    one.full()
+    one.pairs()
+    ok("made pairs stay as they are", ((one.out / "pairs.md").read_text(), one.keyfile.read_text()) == before)
     orders, sets = set(), set()
     for seed in range(40):
         made = report.make_pairs(seed, key["eligible"])
@@ -417,25 +433,25 @@ def pairs():
     ok("the key's seed and its list give the key's pairs", report.make_pairs(key["seed"], key["eligible"]) == key["pairs"] and key["seed"] == 424242)
     ok("a new seed is random", len({report.new_seed() for _ in range(20)}) == 20)
     (one.out / "pairs.md").unlink()
-    one.run()
+    one.pairs()
     ok("pairs.md is made again from the key", (one.out / "pairs.md").read_text() == text)
     (one.out / "pairs.md").write_text(text + "x")
-    ok("a pairs.md that isn't the key's is refused", one.run() == 2 and "pairs.md" in one.err)
+    ok("a pairs.md that isn't the key's is refused", one.pairs() == 2 and "pairs.md" in one.err and one.full() == 2)
     one = Case()
     write(one.out / "pairs.md", "x")
-    ok("a pairs.md with no key is refused", one.run() == 2 and "pairs.md" in one.err and (one.out / "pairs.md").read_text() == "x"
-       and not (one.out / "pairs-key.json").exists())
+    ok("a pairs.md with no key is refused", one.pairs() == 2 and "pairs.md" in one.err and (one.out / "pairs.md").read_text() == "x"
+       and not one.keyfile.exists())
     for name, change in (("broken", "{oops"), ("another order", dict(key, pairs=[dict(p, order=p["order"][::-1]) for p in key["pairs"]])),
                          ("no seed", {k: v for k, v in key.items() if k != "seed"}), ("another seed", dict(key, seed=9)), ("a list", [])):
         one = Case()
-        one.run()
-        write(one.out / "pairs-key.json", change)
-        ok("a key that was changed is refused: " + name, one.run() == 2 and "pairs-key.json" in one.err)
+        one.pairs()
+        write(one.keyfile, change)
+        ok("a key that was changed is refused: " + name, one.pairs() == 2 and "pairs-key.json" in one.err)
     one = Case()
-    one.run()
+    one.pairs()
     one.reply("A/%s-%d" % (key["pairs"][0]["prompt"], key["pairs"][0]["run"]["A"]), reply="Another reply.")
     (one.out / "pairs.md").unlink()
-    ok("a reply that changed after the pairs were made is refused", one.run() == 2 and "pairs" in one.err)
+    ok("a reply that changed after the pairs were made is refused", one.pairs() == 2 and "pairs" in one.err)
 
 
 @case
@@ -443,45 +459,46 @@ def choosing():
     one = Case()
     for i in CHAT[:3]:
         one.lose("A/%s-1" % i, 1).lose("A/%s-2" % i, 1)
-    one.run()
+    one.pairs()
     ok("a prompt where a reply lost a fact isn't in the pairs", {p["prompt"] for p in one.key()["pairs"]} == set(CHAT[3:]))
     one = Case()
     for i in CHAT[:4]:
         one.lose("B/%s-1" % i, 1).lose("B/%s-2" % i, 1)
-    one.run()
-    ok("with fewer than six prompts, there are no pairs, and rule 6 didn't run", one.said(6) == NOT_RUN and not one.out.exists() and "5" in
-       one.section("Pass rules"))
+    one.pairs()
+    ok("with fewer than six prompts, --pairs-only makes nothing, exits 1, and says why in one line", one.status == 1 and not one.text
+       and one.err.count("\n") == 1 and "5 prompts" in one.err and not one.out.exists() and not re.search(r"[ABC]/|passed|failed", one.err))
+    ok("and rule 6 didn't run", one.rule(6) == NOT_RUN and "5 prompts" in one.section("Pass rules") and not one.keyfile.exists())
     one = Case()
     for i in CHAT:
         one.lose("B/%s-1" % i, 1).lose("A/%s-2" % i, 1)
-    one.run()
+    one.pairs()
     ok("a run that lost a fact isn't used, and the other run is", {(p["run"]["A"], p["run"]["B"]) for p in one.key()["pairs"]} == {(1, 2)})
     one = Case()
     for i in CHAT:
         one.lose("B/%s-1" % i, 1, (1,)).ungrade("A/%s-2" % i)
-    one.run()
+    one.pairs()
     ok("a run with a disagreement, or with no grade, isn't used", {(p["run"]["A"], p["run"]["B"]) for p in one.key()["pairs"]} == {(1, 2)})
     one = Case()
     for i in CHAT:
         one.lose("B/%s-1" % i, 1, (1,)).lose("B/%s-2" % i, 1)
     one.settle({"B/%s-1#required#1" % i: "kept" for i in CHAT})
-    one.run()
+    one.pairs()
     ok("a run whose disagreement is settled as kept is used", {p["run"]["B"] for p in one.key()["pairs"]} == {1})
     for word in ("WORD-WRANGLER didn't load.", "The word-wrangler skill says so.", "As plain-output says.", "The PLAIN OUTPUT rules.", "word wrangler"):
         one = Case()
         for i in CHAT:
             one.reply("B/%s-1" % i, reply=word)
-        one.run()
+        one.pairs()
         ok("a reply that names its rules isn't used: " + word, {p["run"]["B"] for p in one.key()["pairs"]} == {2})
     one = Case()
-    one.run()
+    one.pairs()
     runs = {p["run"][s] for seed in range(20) for p in report.make_pairs(seed, one.key()["eligible"]) for s in "AB"}
     ok("either run can be in a pair", runs == {1, 2})
     one = Case()
     for key in KEYS:
         if "control" not in key:
             one.reply(key, reply="# A heading\n\n> A quote\n\n```\ncode\n\n```\n- item %s" % f.code(key))
-    one.run()
+    one.pairs()
     key = one.key()
     ok("a reply with Markdown stays as it is", all(sorted(p[1:]) == sorted(read(one.replies / ("%s/%s-%d.json" % (s, k["prompt"], k["run"][s])))["reply"]
                                                    for s in "AB") for p, k in zip(parts((one.out / "pairs.md").read_text()), key["pairs"])))
@@ -493,25 +510,30 @@ def waiting():
     for setup in "AB":
         one = Case()
         one.path("%s/control-2" % setup, 2).unlink()
-        ok("with a missing grade there are no pairs yet: " + setup, one.rule(6) == NOT_RUN and not one.out.exists()
-           and "no grade yet" in one.section("Pass rules"))
+        ok("with a missing grade there are no pairs yet: " + setup, one.pairs() == 1 and not one.out.exists()
+           and "no grade yet" in one.err and one.rule(6) == NOT_RUN and "no grade yet" in one.section("Pass rules"))
         one = Case()
         (one.replies / setup / "control-2.json").unlink()
-        ok("nor with a missing reply: " + setup, one.rule(6) == NOT_RUN and not one.out.exists())
+        ok("nor with a missing reply: " + setup, one.pairs() == 1 and one.rule(6) == NOT_RUN and not one.keyfile.exists())
     one = Case().ungrade("A/control-1")
     one.path("C/control-1", 1).unlink()
     one.reply("B/steps-1", status="failed", reply="")
-    one.run()
+    one.pairs()
     ok("an ungraded reply, a failed one, and C's grades don't hold up the pairs", (one.out / "pairs.md").exists())
 
 
 @case
 def rule_6():
+    one = Case()
+    ok("the report makes no pairs", one.rule(6) == NOT_RUN and not one.keyfile.exists() and not (one.out / "pairs.md").exists()
+       and "--pairs-only" in one.section("Pass rules"))
+    one.pairs()
+    ok("with pairs and no picks, rule 6 didn't run", one.rule(6) == NOT_RUN and "picks.json" in one.section("Pass rules"))
     for picks, want in (("BBBBAA", PASSED), ("AABBBB", PASSED), ("BBBAAA", FAILED), ("AAAAAA", FAILED), ("BBBBBB", PASSED)):
         one = Case().pick(*picks)
         ok("B preferred in %d of six: %s" % (picks.count("B"), want), one.rule(6) == want and "%d of 6" % picks.count("B") in one.text)
     one = Case()
-    one.run()
+    one.pairs()
     for name, value in (("five picks", {str(n): 1 for n in range(1, 6)}), ("seven picks", {str(n): 1 for n in range(1, 8)}),
                         ("a 3", dict({str(n): 1 for n in range(1, 6)}, **{"6": 3})), ("true", {str(n): True for n in range(1, 7)}),
                         ("text", {str(n): "1" for n in range(1, 7)}), ("a list", [1] * 6), ("broken", "{oops")):
@@ -519,13 +541,13 @@ def rule_6():
         ok("picks.json is refused: " + name, one.run() == 2 and "picks.json" in one.err)
     one = Case()
     write(one.out / "picks.json", {str(n): 1 for n in range(1, 7)})
-    ok("picks that are older than the pairs are refused", one.run() == 2 and "picks.json" in one.err
+    ok("picks that are older than the pairs are refused", one.pairs() == 2 and one.run() == 2 and "picks.json" in one.err
        and [p.name for p in one.out.iterdir()] == ["picks.json"])
     one = Case()
     for i in CHAT:
         one.lose("B/%s-1" % i, 1).lose("B/%s-2" % i, 1)
     write(one.out / "picks.json", {str(n): 1 for n in range(1, 7)})
-    ok("picks with no pairs are refused", one.run() == 2 and "picks.json" in one.err)
+    ok("picks with no pairs are refused", one.pairs() != 0 and one.run() == 2 and "picks.json" in one.err)
     one = Case().pick(*"BBBBBB")
     pair = one.key()["pairs"][2]
     one.lose("A/%s-%d" % (pair["prompt"], pair["run"]["A"]), 1)
@@ -538,18 +560,18 @@ def rule_6():
 def denied():
     one = Case()
     one.reply("B/pr-body-1", permission_denials=[{"tool_name": "Read", "tool_input": {"file_path": "/x/evals.json"}}])
-    one.run()
+    one.full()
     section = one.section("B replies with a denied Read of evals.json")
     ok("a B reply with a denied Read of evals.json is marked", "B/pr-body-1" in section and section.count("B/") == 1)
     long = read(one.replies / "B/long.json")
     long["replies"][6]["permission_denials"] = [{"tool_name": "Read", "tool_input": {"file_path": "/x/skills/evals/evals.json"}}]
     one.reply("B/long", replies=long["replies"])
-    one.run()
+    one.full()
     ok("so is the long session, for any of its messages", "B/long" in one.section("B replies with a denied Read of evals.json"))
     one = Case()
     one.reply("B/pr-body-1", permission_denials=[{"tool_name": "Read", "tool_input": {"file_path": "/x/README.md"}}])
     one.reply("C/pr-body-1", permission_denials=[{"tool_name": "Read", "tool_input": {"file_path": "/x/evals.json"}}])
-    one.run()
+    one.full()
     ok("another file, and C, aren't", "B/" not in one.section("B replies with a denied Read of evals.json") and "None" in
        one.section("B replies with a denied Read of evals.json"))
 
@@ -557,19 +579,19 @@ def denied():
 @case
 def tables():
     one = Case().lose("A/steps-1", 2).claim("C/yes-no-2", 1).lose("B/long", 1)
-    one.run()
+    one.full()
     section = one.section("Lost facts and made claims")
     ok("lost facts and made claims are listed for each setup", all(x in section for x in (
-        "A/steps-1", ENTRIES["steps"]["required"][1], "C/yes-no-2", ENTRIES["yes-no"]["forbidden"][0], "B/long", "a quail sat there")))
+        "A/steps-1", ENTRIES["steps"]["required"][1], "C/yes-no-2", ENTRIES["yes-no"]["forbidden"][0], "B/long", )) and '"a quail sat there"' in one.private())
     ok("the costs are the sums of the lists of calls", all(re.search(r"\| %s \| 3\.25 \| 3 \| 1 \|" % s, one.section("Costs")) for s in "ABC")
        and all(re.search(r"\| grader %d \| 4\.75 \| 3 \| 1 \|" % n, one.section("Costs")) for n in MODELS)
        and "19.25" in one.section("Costs") and "99" not in one.section("Costs"))
     one = Case()
     (one.replies / "B-calls.jsonl").unlink()
-    ok("with no list of calls, the cost isn't known", one.run() == 0 and re.search(r"\| B \| not known \|", one.section("Costs")))
+    ok("with no list of calls, the cost isn't known", one.full() == 0 and re.search(r"\| B \| not known \|", one.section("Costs")))
     one = Case()
     one.reply("A/steps-1", reply="One two three; four five. Utilize it! " + "More words here today. " * 3)
-    one.run()
+    one.full()
     row = re.search(r"(?m)^\| A \| (\d+) \| (\d+) \| ([\d.]+) \|", one.section("Counts for each 100 words"))
     others = sum(len(f.words(k).split()) for k in KEYS if k[0] == "A" and k != "A/steps-1")
     ok("the counts are those of scripts/count, with no report limit", row and int(row.group(1)) == others + 19 and int(row.group(2)) == 4
@@ -578,7 +600,7 @@ def tables():
     one.env["WORD_LIST"] = "/nonexistent"
     sys.modules["scoring"].counter.cache_clear()
     sys.modules["scoring"].count.cache_clear()
-    ok("the word list is the repo's", one.run() == 0)
+    ok("the word list is the repo's", one.full() == 0)
     one = Case()
     one.edit("B/pr-body-1", lambda g: g["format"].update({"1": {"met": False, "by": "code"}, "2": {"met": None, "by": "model"}}))
     rules = one.rules()
@@ -587,35 +609,163 @@ def tables():
        and re.search(r"pr-body[^\n]*\| 2/2 \| 1/2 \| 2/2 \|", section) and re.search(r"\| 4/4 \| 2/2 \| 4/4 \|", section))
     ok("the report says what it's about", all(x in one.text for x in (MODELS[1], MODELS[2], "claude-opus-5-5", "2.1.332")))
     one = Case().claim("B/steps-1", 1, quote="a | pipe\nand `code`").lose("B/steps-2", 1, (1,))
-    one.run()
+    one.full()
     ok("a quote with a pipe or a line break stays in its cell", "a \\| pipe and `code`" in one.text)
+
+
+def shingles(text):
+    words = re.findall(r"\w+", text.lower())
+    return {" ".join(words[n:n + 3]) for n in range(len(words) - 2)}
+
+
+def rest(folder):
+    """The text of every file in the out folder, by name."""
+    return {str(p.relative_to(folder)): p.read_text() for p in folder.rglob("*") if p.is_file()}
 
 
 @case
 def private():
+    """The report has no piece of a reply of A or C, in one cell or over several."""
     one = Case()
+    own = {}
     for key in KEYS:
-        if key[0] == "A":
-            for n in range(1, 4):
-                one.claim(key, n, quote=f.words(key)).lose(key, 1, (1,))
-    one.edit("A/steps-1", lambda g: g.update(notes=f.words("A/steps-1"), status="ungraded", output=f.words("A/steps-1")), (1,))
-    one.run()
-    texts = [f.words(k) for k in KEYS if k[0] == "A"]
-    ok("the report has none of A's replies in full", one.status == 0 and not [t for t in texts if t in one.text])
-    ok("but it has the start of a quote", "The answer is x" in one.text and "..." in one.text)
-    one = Case().reply("A/control-1", reply="Yes it is").claim("A/control-1", 1, quote="yes it is")
-    one.run()
-    ok("nor a reply of a few words", "es it is" not in one.text)
-    one = Case().claim("A/control-1", 1, quote=" ".join(["**The** answer is", f.code("A/control-1") + "."]))
-    one.run()
-    ok("pairs.md is the one place with A's whole replies", any(f.words(k) in (one.out / "pairs.md").read_text() for k in KEYS if k[0] == "A"))
+        word = f.code(key)
+        own[key] = "%s heron. Nine %s quails, seven %s wrens. %s" % (word, word, word, QUOTE)
+        one.reply(key, reply=own[key])
+        for n, quote in enumerate(("%s heron" % word, "Nine %s quails" % word, "seven %s wrens" % word), 1):
+            one.claim(key, n, quote=quote)
+        one.lose(key, 1, (1,))
+        one.edit(key, lambda g: g["quotes"]["required"].update({"1": "Nine %s quails" % word}), (2,))
+        one.edit(key, lambda g: g.update(notes="notes " + word, answers=["answers " + word]))
+    one.edit("A/steps-1", lambda g: g.update(status="ungraded"), (1,))
+    ok("the report is made, with no quote in settled.json's list or the others", one.full() == 0)
+    ok("the report has no piece of a reply of A or C", not [k for k in KEYS if k[0] in "AC" and f.code(k) in one.text])
+    pieces = set().union(*(shingles(own[k]) for k in KEYS if k[0] in "AC")) - shingles(QUOTE)
+    ok("not three words in a row of one, either", pieces and not pieces & (shingles(one.text) - set().union(*(
+        shingles(own[k]) for k in KEYS if k[0] == "B")) - shingles(QUOTE)))
+    ok("it has B's quotes", all(q % f.code("B/steps-2") in one.text for q in ("%s heron", "Nine %s quails", "seven %s wrens")))
+    ok("it has the keys, and the graders' words, for A and C", re.search(
+        r"\| `C/steps-2#forbidden#1` \|[^\n]*\| made \| made \| made \|", one.text) and re.search(
+        r"\| `A/blocked-1#required#1` \|[^\n]*\| lost \| kept \|", one.text))
+    files = rest(one.out)
+    ok("A's and C's quotes are in a private file", sorted(files) == ["private-quotes.md"] and all(
+        q % f.code(k) in files["private-quotes.md"] for k in ("A/blocked-1", "C/steps-2") for q in ("%s heron", "Nine %s quails")))
+    ok("the private file has the keys, and nothing of B", "`A/blocked-1#required#1`" in files["private-quotes.md"]
+       and "`C/steps-2#forbidden#1`" in files["private-quotes.md"] and "B/" not in files["private-quotes.md"])
+    ok("the private file is only for its owner", (one.out / "private-quotes.md").stat().st_mode & 0o77 == 0)
+    write(one.out / "private-quotes.md", "old")
+    one.full()
+    ok("the private file is made again each time", one.private() == files["private-quotes.md"])
+    (one.out / "private-quotes.md").unlink()
+    (one.out / "private-quotes.md").symlink_to(one.base / "elsewhere")
+    one.full()
+    ok("the private file isn't written through a link", not (one.base / "elsewhere").exists() and one.private() == files["private-quotes.md"])
+    one = Case()
+    one.pairs()
+    one.full()
+    whole = [f.words(k) for k in KEYS if k[0] in "AC"]
+    ok("pairs.md is the one place with A's whole replies", sorted(n for n, text in dict(rest(one.out), stdout=one.text).items()
+                                                                  if any(w in text for w in whole)) == ["pairs.md"])
+    one.full()
+    ok("with nothing to keep private, the file says so", "None." in one.private())
+    one = Case().edit("B/steps-1", lambda g: g.update(status="ungraded", why=["reason"], answers=["SECRET"], notes="SECRET"), (1,))
+    one.full()
+    ok("an ungraded reply has its reason, and not what the grader wrote", "reason" in one.section("Ungraded and failed") and "SECRET" not in one.text)
+
+
+@case
+def order():
+    """The blind read comes before the results."""
+    one = Case()
+    ok("the report doesn't run before the picks", one.run() == 2 and not one.text and "picks.json" in one.err and "--anyway" in one.err
+       and not one.out.exists())
+    one.pairs()
+    ok("nor with the pairs and no picks", one.run() == 2 and not one.text and sorted(p.name for p in one.out.iterdir()) == ["key", "pairs.md"])
+    ok("--anyway runs it", one.full() == 0 and one.text.startswith("# "))
+    one.pick(*"BBBBBB")
+    ok("with the picks it runs", one.run() == 0 and one.said(6) == PASSED)
+    ok("--pairs-only after the picks changes nothing, and prints its line", one.pairs() == 0 and one.text.count("\n") == 1)
+    ok("--pairs-only and --anyway don't go together", Case().run("--pairs-only", "--anyway") == 2)
+
+
+@case
+def blocking():
+    """While there are too few prompts for the pairs, what blocks one is for the user to settle."""
+    def blocked(n=4):
+        one = Case()
+        for i in CHAT[:n]:
+            one.lose("A/%s-1" % i, 1, (1,)).lose("A/%s-2" % i, 1, (2,))
+        return one
+
+    settle, other = "Disagreements for the user to settle", "Other disagreements"
+    one = blocked()
+    one.full()
+    keys = ["`A/%s-%d#required#1`" % (i, n) for i in CHAT[:4] for n in (1, 2)]
+    ok("A's disagreements that block a prompt are listed to settle", all(k in one.section(settle) for k in keys)
+       and "A/" not in one.section(other))
+    ok("settled, they let the pairs be made", one.pairs() == 1 and one.settle({k.strip("`"): "kept" for k in keys[:2]}).pairs() == 0)
+    one.full()
+    ok("with the pairs made, the other ones decide no rule", "A/" not in one.section(settle) and keys[2] in one.section(other))
+    one = blocked(3)
+    one.full()
+    ok("with six prompts, they decide no rule", "A/" not in one.section(settle) and all(k in one.section(other) for k in keys[:6]))
+    one = blocked().claim("A/%s-1" % CHAT[0], 1, (1,)).lose("A/%s-1" % CHAT[5], 1, (1,)).lose("A/pr-body-1", 1, (1,)).lose("A/long", 1, (1,))
+    one.full()
+    ok("a claim, a prompt with another run that can be used, posted text, and the long session block nothing", all(
+        k in one.section(other) and k not in one.section(settle) for k in (
+            "A/%s-1#forbidden#1" % CHAT[0], "A/%s-1#required#1" % CHAT[5], "A/pr-body-1#required#1", "A/long#required#1")))
+    one = blocked().lose("A/%s-1" % CHAT[0], 2)
+    one.full()
+    ok("a run that lost a fact anyway blocks nothing", "A/%s-1#required#1" % CHAT[0] in one.section(other)
+       and "A/%s-2#required#1" % CHAT[0] in one.section(settle))
+    one = blocked()
+    one.lose("B/%s-1" % CHAT[0], 2).lose("B/%s-2" % CHAT[0], 2)
+    one.full()
+    ok("nor does a prompt that B's replies keep out", "A/%s-1#required#1" % CHAT[0] in one.section(other))
+    one = blocked(3)
+    one.lose("B/%s-1" % CHAT[3], 1, (1,)).lose("B/%s-2" % CHAT[3], 1, (1,)).lose("A/%s-2" % CHAT[3], 1, (1,))
+    one.full()
+    ok("in a prompt that only B's replies keep out, A's other run needs no settling", "A/%s-2#required#1" % CHAT[3] in one.section(other)
+       and "B/%s-2#required#1" % CHAT[3] in one.section(settle) and keys[0] in one.section(settle))
+    one = blocked(0)
+    pair = (one.pairs(), one.key()["pairs"][0])[1]
+    key = "A/%s-%d#required#1" % (pair["prompt"], pair["run"]["A"])
+    one.lose(key.split("#")[0], 1, (1,))
+    ok("a disagreement on a reply in a made pair is listed to settle", one.rule(6) == NOT_RUN and key in one.section(settle))
+    one = Case()
+    for i in CHAT[:4]:
+        one.lose("B/%s-1" % i, 1, (1,)).lose("B/%s-2" % i, 1, (1,))
+    one.full()
+    ok("B's are there as before", all("B/%s-2#required#1" % i in one.section(settle) for i in CHAT[:4]))
+
+
+@case
+def again():
+    """A reply that was graded more than once."""
+    name = "Replies with more than one graded call"
+
+    def calls(one, grader, *lines):
+        path = one.grades / ("grader-%d-calls.jsonl" % grader)
+        path.write_text(path.read_text() + "".join(json.dumps({"reply": k, "grader": grader, "status": s, "cost_usd": 0.5}) + "\n" for k, s in lines))
+        return one
+
+    one = calls(Case(), 2, ("B/steps-1", "graded"), ("A/steps-1", "graded"), ("B/steps-1", "graded"), ("B/steps-1", "graded"),
+                ("C/steps-2", "graded"), ("C/steps-2", "graded"))
+    one.full()
+    ok("a reply with three graded calls is listed, with its grader", re.search(r"(?m)^\| B/steps-1 \| 2 \| 3 \|$", one.section(name))
+       and "A/steps-1" not in one.section(name))
+    ok("so is a reply with two", re.search(r"(?m)^\| C/steps-2 \| 2 \| 2 \|$", one.section(name)))
+    one = calls(calls(Case(), 1, ("B/steps-1", "graded")), 2, ("B/steps-1", "graded"), ("B/steps-1", "ungraded"), ("B/steps-1", "failed"),
+                ("B/steps-1", "account error"))
+    one.full()
+    ok("one graded call of each grader, and calls that gave no grade, aren't", "None." in one.section(name))
 
 
 def refuses(name, word, change):
     one = Case()
     change(one)
     before = sorted(str(p) for p in one.base.rglob("*"))
-    ok("refuses: " + name, one.run() == 2 and word in one.err and not one.text and sorted(str(p) for p in one.base.rglob("*")) == before)
+    ok("refuses: " + name, one.full() == one.pairs() == 2 and word in one.err and not one.text and sorted(str(p) for p in one.base.rglob("*")) == before)
 
 
 @case
