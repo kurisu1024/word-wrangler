@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+# Checks hooks/inject.sh and hooks/hooks.json. Every case runs in a copy of hooks/.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+bad=0
+base=$(mktemp -d)
+trap 'chmod -R u+rwx "$base" 2>/dev/null; rm -rf "$base"' EXIT
+errlog="$base/stderr"; rclog="$base/status"
+REALJQ=$(command -v jq)
+
+# The fallback, word for word, from the spec.
+FALLBACK=$(grep '^> WORD-WRANGLER: the rules' docs/design.md | sed 's/^> //')
+S='{"session_id":"abc-1","hook_event_name":"SessionStart","source":"startup"}'
+P='{"session_id":"abc-1","hook_event_name":"UserPromptSubmit","prompt":"hi"}'
+A='{"session_id":"abc-1","hook_event_name":"SubagentStart","agent_id":"a1"}'
+BIG=$(head -c 1000000 /dev/zero | tr '\0' a)
+
+# Stub jq bodies. One fails only when it builds JSON (-n), one always fails,
+# one prints nothing and succeeds when it builds JSON.
+STUB_NFAIL="case \"\$1\" in -n*) exit 1;; esac; exec $REALJQ \"\$@\""
+STUB_ALLFAIL='exit 1'
+STUB_NEMPTY="case \"\$1\" in -n*) exit 0;; esac; exec $REALJQ \"\$@\""
+
+# fresh: a new copy of hooks/ and an empty data folder.
+fresh() { root=$(mktemp -d "$base/r.XXXXXX"); cp -R hooks "$root/hooks"; data="$root/data"; mkdir -p "$data"; }
+# call <mode> <json> [shell snippet]: the one way a case calls the script.
+# The snippet runs first, in a subshell, to change the environment (unset a variable, set PATH).
+# It records a non-zero exit status (a writer killed by a closed pipe counts) and anything on stderr.
+call() {
+  local rc=0
+  (
+    export CLAUDE_PLUGIN_ROOT="$root" CLAUDE_PLUGIN_DATA="$data"
+    eval "${3:-:}"
+    printf '%s' "$2" | /bin/bash "$root/hooks/inject.sh" "$1"
+  ) 2>>"$errlog" || rc=$?
+  [ "$rc" -eq 0 ] || echo "$rc" >> "$rclog"
+  return 0
+}
+run() { call "$1" "$2"; }
+text() { jq -r .hookSpecificOutput.additionalContext; }
+# fallback_json <out> <event>: the output parses as one JSON object with the fallback text.
+fallback_json() {
+  [ "$(printf '%s\n' "$1" | jq -s length)" = 1 ] &&
+  [ "$(printf '%s\n' "$1" | jq -r .hookSpecificOutput.additionalContext)" = "$FALLBACK" ] &&
+  [ "$(printf '%s\n' "$1" | jq -r .hookSpecificOutput.hookEventName)" = "$2" ]
+}
+# nojq <mode> <event>: with no jq on PATH, the fallback is a JSON line for that event, and no mark is set.
+nojq() { fallback_json "$(call "$1" "$P" 'PATH=/nonexistent')" "$2" && [ -z "$(ls -A "$data")" ]; }
+# withstub <body> <mode> <event>: with that jq first on PATH, the fallback is printed and no mark is set.
+withstub() {
+  mkdir -p "$root/stub"; printf '#!/bin/bash\n%s\n' "$1" > "$root/stub/jq"; chmod +x "$root/stub/jq"
+  fallback_json "$(call "$2" "$P" 'PATH="$root/stub:$PATH"')" "$3" && [ -z "$(ls -A "$data")" ]
+}
+# Every case also asserts exit status 0 and an empty stderr.
+ok() {
+  : > "$errlog"; : > "$rclog"; fresh
+  if ! eval "$2" >/dev/null 2>&1; then echo "FAIL $1"; bad=1
+  elif [ -s "$rclog" ]; then echo "FAIL $1 (exit status was not 0)"; bad=1
+  elif [ -s "$errlog" ]; then echo "FAIL $1 (wrote to stderr)"; bad=1
+  fi
+}
+
+ok "the fallback was found in the spec"       '[ -n "$FALLBACK" ]'
+ok "inject.sh is executable"                  '[ -x hooks/inject.sh ]'
+ok "session prints full and names the event"  '[ "$(run session "$S" | jq -r .hookSpecificOutput.hookEventName)" = SessionStart ] && [ "$(run session "$S" | text)" = "$(cat hooks/full.md)" ]'
+ok "output is exactly one JSON object"        '[ "$(run session "$S" | jq -s length)" = 1 ] && [ "$(run prompt "$P" | jq -s length)" = 1 ]'
+ok "session sets the mark"                    'run session "$S" >/dev/null; [ -f "$data/sessions/abc-1" ]'
+ok "prompt after session prints the reminder" 'run session "$S" >/dev/null; [ "$(run prompt "$P" | text)" = "$(cat hooks/reminder.md)" ]'
+ok "prompt names its event"                   '[ "$(run prompt "$P" | jq -r .hookSpecificOutput.hookEventName)" = UserPromptSubmit ]'
+ok "first prompt without a mark prints full"  '[ "$(run prompt "$P" | text)" = "$(cat hooks/full.md)" ] && [ -f "$data/sessions/abc-1" ]'
+ok "second prompt prints the reminder"        'run prompt "$P" >/dev/null; [ "$(run prompt "$P" | text)" = "$(cat hooks/reminder.md)" ]'
+ok "the reminder leaves the mark unchanged"   'run prompt "$P" >/dev/null; touch -t 202001010000 "$data/sessions/abc-1"; run prompt "$P" >/dev/null; [ -n "$(find "$data/sessions/abc-1" -mtime +30)" ]'
+ok "another session gets full"                'run prompt "$P" >/dev/null; [ "$(run prompt "${P/abc-1/abc-2}" | text)" = "$(cat hooks/full.md)" ]'
+ok "subagent prints its text and sets no mark" '[ "$(run subagent "$A" | text)" = "$(cat hooks/subagent.md)" ] && [ ! -e "$data/sessions/abc-1" ] && [ "$(run subagent "$A" | jq -r .hookSpecificOutput.hookEventName)" = SubagentStart ]'
+ok "subagent does not read the mark or other texts" 'rm "$root/hooks/full.md" "$root/hooks/reminder.md"; [ "$(run subagent "$A" | text)" = "$(cat hooks/subagent.md)" ]'
+ok "missing text gives the fallback, no mark" 'rm "$root/hooks/full.md"; [ "$(run prompt "$P" | text)" = "$FALLBACK" ] && [ ! -e "$data/sessions/abc-1" ]'
+ok "the fallback keeps the event name"        'rm "$root/hooks/full.md"; [ "$(run session "$S" | jq -r .hookSpecificOutput.hookEventName)" = SessionStart ]'
+ok "session with a missing text sets no mark" 'rm "$root/hooks/full.md"; run session "$S" >/dev/null; [ ! -e "$data/sessions/abc-1" ]'
+ok "empty text gives the fallback"            ': > "$root/hooks/full.md"; [ "$(run prompt "$P" | text)" = "$FALLBACK" ]'
+ok "unreadable text gives the fallback"       'chmod 000 "$root/hooks/full.md"; [ "$(run prompt "$P" | text)" = "$FALLBACK" ]'
+ok "missing reminder gives the fallback, mark stays" 'run session "$S" >/dev/null; rm "$root/hooks/reminder.md"; [ "$(run prompt "$P" | text)" = "$FALLBACK" ] && [ -f "$data/sessions/abc-1" ]'
+ok "missing subagent text gives the fallback" 'rm "$root/hooks/subagent.md"; [ "$(run subagent "$A" | text)" = "$FALLBACK" ]'
+ok "no session id prints full, writes nothing" '[ "$(run prompt "{}" | text)" = "$(cat hooks/full.md)" ] && [ -z "$(ls -A "$data")" ]'
+ok "path in the session id prints full, writes nothing" '[ "$(run prompt "{\"session_id\":\"../../x\"}" | text)" = "$(cat hooks/full.md)" ] && [ ! -e "$data/../x" ] && [ -z "$(ls -A "$data")" ]'
+ok "a 100-character session id writes nothing" 'id=$(printf "a%.0s" $(seq 100)); [ "$(run prompt "{\"session_id\":\"$id\"}" | text)" = "$(cat hooks/full.md)" ] && [ -z "$(ls -A "$data")" ]'
+ok "a 99-character session id is usable"      'id=$(printf "a%.0s" $(seq 99)); run prompt "{\"session_id\":\"$id\"}" >/dev/null; [ -f "$data/sessions/$id" ]'
+ok "a session id of .. writes nothing"        '[ "$(run prompt "{\"session_id\":\"..\"}" | text)" = "$(cat hooks/full.md)" ] && [ -z "$(ls -A "$data")" ]'
+ok "a session id with a dot writes nothing"   '[ "$(run prompt "{\"session_id\":\"a.b\"}" | text)" = "$(cat hooks/full.md)" ] && [ -z "$(ls -A "$data")" ]'
+ok "a session id with an underscore writes nothing" '[ "$(run prompt "{\"session_id\":\"a_b\"}" | text)" = "$(cat hooks/full.md)" ] && [ -z "$(ls -A "$data")" ]'
+ok "a numeric session id prints full, writes nothing" '[ "$(run prompt "{\"session_id\":5}" | text)" = "$(cat hooks/full.md)" ] && [ -z "$(ls -A "$data")" ]'
+ok "a session id with a trailing newline writes nothing" '[ "$(run prompt "{\"session_id\":\"abc\\n\"}" | text)" = "$(cat hooks/full.md)" ] && [ -z "$(ls -A "$data")" ]'
+ok "a session id with a NUL writes nothing"   '[ "$(run prompt "{\"session_id\":\"abc\\u0000\"}" | text)" = "$(cat hooks/full.md)" ] && [ -z "$(ls -A "$data")" ]'
+ok "unwritable data folder still prints"      'chmod 500 "$data"; out=$(run prompt "$P" | text); chmod 700 "$data"; [ "$out" = "$(cat hooks/full.md)" ]'
+ok "invalid JSON on stdin prints full"        '[ "$(run prompt "not json" | text)" = "$(cat hooks/full.md)" ] && [ -z "$(ls -A "$data")" ]'
+ok "empty stdin prints full"                  '[ "$(run session "" | text)" = "$(cat hooks/full.md)" ]'
+ok "a mark older than 30 days is deleted"     'mkdir -p "$data/sessions"; touch -t 202001010000 "$data/sessions/old"; run session "$S" >/dev/null; [ ! -e "$data/sessions/old" ] && [ -f "$data/sessions/abc-1" ]'
+ok "a recent mark survives the cleanup"       'mkdir -p "$data/sessions"; touch "$data/sessions/new"; run session "$S" >/dev/null; [ -f "$data/sessions/new" ]'
+ok "the cleanup leaves a file directly in the data folder" 'touch -t 202001010000 "$data/old"; run session "$S" >/dev/null; [ -f "$data/old" ]'
+ok "no data folder variable: no cleanup search, old files stay" 'mkdir -p "$root/stub" "$root/home"; printf "#!/bin/bash\necho \"\$*\" >> \"%s/findlog\"\n" "$root" > "$root/stub/find"; chmod +x "$root/stub/find"; touch -t 202001010000 "$root/home/old"; [ "$(call session "$S" "unset CLAUDE_PLUGIN_DATA; export HOME=\"\$root/home\"; PATH=\"\$root/stub:\$PATH\"" | text)" = "$(cat hooks/full.md)" ] && [ ! -e "$root/findlog" ] && [ -f "$root/home/old" ]'
+ok "no data folder variable: prints, no marks" '[ "$(call session "$S" "unset CLAUDE_PLUGIN_DATA" | text)" = "$(cat hooks/full.md)" ] && [ -z "$(ls -A "$data")" ]'
+ok "no plugin root variable: uses the script folder" '[ "$(call session "$S" "unset CLAUDE_PLUGIN_ROOT" | text)" = "$(cat hooks/full.md)" ]'
+ok "no jq: a JSON fallback for session"       'nojq session SessionStart'
+ok "no jq: a JSON fallback for prompt"        'nojq prompt UserPromptSubmit'
+ok "no jq: a JSON fallback for subagent"      'nojq subagent SubagentStart'
+ok "jq fails only on -n: fallback, no mark"   'withstub "$STUB_NFAIL" session SessionStart && withstub "$STUB_NFAIL" prompt UserPromptSubmit && withstub "$STUB_NFAIL" subagent SubagentStart'
+ok "jq always fails: fallback, no mark"       'withstub "$STUB_ALLFAIL" session SessionStart && withstub "$STUB_ALLFAIL" prompt UserPromptSubmit && withstub "$STUB_ALLFAIL" subagent SubagentStart'
+ok "jq prints nothing on -n: fallback, no mark" 'withstub "$STUB_NEMPTY" session SessionStart && withstub "$STUB_NEMPTY" prompt UserPromptSubmit'
+ok "an unknown mode prints nothing"           '[ -z "$(run bogus "$P")" ]'
+ok "an unknown mode drains stdin"             '[ -z "$(run bogus "$BIG")" ]'
+ok "no jq drains stdin"                       'nojq_big() { fallback_json "$(call prompt "$BIG" "PATH=/nonexistent")" UserPromptSubmit; }; nojq_big'
+ok "a failing jq drains stdin"                'mkdir -p "$root/stub"; printf "#!/bin/bash\nexit 1\n" > "$root/stub/jq"; chmod +x "$root/stub/jq"; fallback_json "$(call prompt "$BIG" "PATH=\"\$root/stub:\$PATH\"")" UserPromptSubmit'
+ok "invalid JSON drains stdin"                '[ "$(run prompt "not json $BIG" | text)" = "$(cat hooks/full.md)" ]'
+ok "hooks.json wires three events"            '[ "$(jq -r ".hooks | keys | join(\" \")" hooks/hooks.json)" = "SessionStart SubagentStart UserPromptSubmit" ]'
+ok "SessionStart matcher"                     '[ "$(jq -r ".hooks.SessionStart[0].matcher" hooks/hooks.json)" = "startup|clear|compact" ]'
+ok "hooks.json commands call inject.sh with the mode" '[ "$(jq -r ".hooks as \$h | \$h | keys | map(\$h[.][0].hooks[0].command) | join(\"|\")" hooks/hooks.json)" = "\"\${CLAUDE_PLUGIN_ROOT}\"/hooks/inject.sh session|\"\${CLAUDE_PLUGIN_ROOT}\"/hooks/inject.sh subagent|\"\${CLAUDE_PLUGIN_ROOT}\"/hooks/inject.sh prompt" ]'
+ok "every hook command has a 5 second timeout" 'jq -e "[.hooks[][].hooks[].timeout] == [5,5,5]" hooks/hooks.json'
+exit "$bad"

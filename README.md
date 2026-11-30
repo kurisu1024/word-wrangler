@@ -1,0 +1,45 @@
+# word-wrangler
+
+word-wrangler is a Claude Code plugin that makes Claude's replies easier to read once and act on. It adds a short set of wording rules to each session. The rules are adapted from the Google developer documentation style guide.
+
+A reply starts with the outcome. It names who does each action, uses plain words, and never drops a failure, a skipped step, a risk, or a question that blocks the work.
+
+## Requirements
+
+The plugin needs Bash, and `jq`, which macOS 15 and later include. Without `jq`, every message gets the fallback, and Claude says that word-wrangler didn't load.
+
+## Install
+
+1. In Claude Code, add this repo as a marketplace: `/plugin marketplace add kurisu1024/word-wrangler`
+2. Install the plugin: `/plugin install word-wrangler@word-wrangler`
+3. Run `/reload-plugins` in an open session. The next message brings the full rules.
+
+To try it from a local folder, run `/plugin marketplace add ./` from the repo root.
+
+## Run the tests
+
+From the repo root, run:
+
+```bash
+scripts/check
+```
+
+The script runs every executable `tests/*-test` file and exits with 1 if any of them fails. The tests need Bash, Python 3, and `jq`.
+
+## Turn it off
+
+Run `/plugin disable word-wrangler@word-wrangler`, and then `/reload-plugins`. To remove it, run `/plugin uninstall word-wrangler@word-wrangler`.
+
+## Privacy
+
+The hooks run on your computer and send nothing anywhere. The plugin writes one empty file for each session in its data folder. When a later session starts, it removes files older than 30 days. Turning the plugin off doesn't remove text that's already in an open session.
+
+## Credit
+
+The wording rules are adapted from the [Google developer documentation style guide](https://developers.google.com/style). The guide's text is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The rules here are a short, edited summary of it, and they change what the guide says.
+
+This project is not affiliated with Google, and Google doesn't endorse it.
+
+## License
+
+[MIT](LICENSE)
