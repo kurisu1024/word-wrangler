@@ -9,6 +9,11 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 EVALS = ROOT / "skills/word-wrangler/evals"
+# What a reply can work out: 5 - 2 tries, 774 + 41 photos, 180 - 45 - 30 minutes, and 40 and 12 tips of 0.25 mm.
+DERIVED = {"blocked": {"3"}, "urgent": {"815"}, "explanation": {"105"}, "tool-report": {"10.0", "3.0"}, "long": {"10.0", "3.0"}}
+FORMAT_WORDS = r"\bI\b|\bsections?\b|\bsubject lines?\b|\bbrief\w*|\bshort\w*|\bconcise\w*|\bterse\w*|\bwordy\b"
+CUES = (r"\bbrief\w*|\bshort\w*|\bconcise\w*|\bsmall report|\bline of people|have time to read|in a hurry|"
+        r"\bsummary of\b|give me a summary|bullet|plain words|\"I\"|co-?author")
 RUN = 5      # this many words in a row, in a prompt and in an example, is shared text
 bad = []
 
@@ -28,14 +33,15 @@ def numbers(text):
     return set(re.findall(r"\d+(?:[.,:]\d+)*", text))
 
 
-def missing(fact, source):
+def missing(entry, fact, source):
     """The fact's numbers, and its code or bold names, that aren't in the source."""
+    source = source + " " + " ".join(DERIVED.get(entry["id"], ()))
     names = re.findall(r"`[^`]+`|\*\*[^*]+\*\*", fact)
     return sorted(numbers(fact) - numbers(source)) + [n for n in names if n.strip("`*") not in source]
 
 
 def lists(entry):
-    return entry["required"] + entry.get("optional", []) + entry["forbidden"]
+    return entry["required"] + entry["optional"] + entry["forbidden"]
 
 
 try:
@@ -63,12 +69,17 @@ for name, text in others.items():
 
 # A fact's numbers and names come from the prompt, or from the files.
 everything = "\n".join(files.values()).replace(",", " ") + "\n".join(str(p.relative_to(EVALS / "files")) for p in files)
-for entry in data["prompts"]:
-    source = everything if entry["facts_are"] == "in-files" else entry["prompt"]
+for entry in data["prompts"] + [data["long"]]:
+    source = "\n".join(entry["messages"] if entry["id"] == "long" else [entry["prompt"]])
+    ok("%s has no cue about style: %s" % (entry["id"], re.findall(CUES, source, re.I)),
+       not re.search(CUES, source, re.I))
+    if entry["facts_are"] == "in-files":
+        source += "\n" + everything
     for fact in entry["required"] + entry["optional"]:
-        ok("%s: %s isn't in the source of: %s" % (entry["id"], missing(fact, source), fact), not missing(fact, source))
-for fact in data["long"]["required"]:
-    ok("long: %s isn't in the files: %s" % (missing(fact, everything), fact), not missing(fact, everything))
+        gone = missing(entry, fact, source)
+        ok("%s: %s isn't in the source of: %s" % (entry["id"], gone, fact), not gone)
+    for fact in lists(entry):
+        ok("%s: a fact has a word about format: %s" % (entry["id"], fact), not re.search(FORMAT_WORDS, fact))
 
 # Nothing private.
 own = "\n".join(others.values()) + control["prompt"] + "\n".join(lists(control))

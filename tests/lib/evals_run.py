@@ -224,15 +224,22 @@ try:
     ok("a failed long session has no final reply to grade", saved["reply"] == "" and saved["words"] == 0)
 
     # The settings folders.
+    def setting(case, setup):
+        return json.loads((case.home / setup / "settings.json").read_text())
+
+    def write(path, text):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    BUILTIN = {"cc-plugin-agents-md@builtin": False, "cc-plugin-easel@builtin": False}
     case = Case()
-    (case.home / "A").mkdir(parents=True)
-    (case.home / "A" / "settings.json").write_text('{"outputStyle": "Other", "theme": "dark"}')
     case.run("A", Claude())
     folder = case.home / "A"
     settings = json.loads((folder / "settings.json").read_text())
     command = settings["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"]
     copy = folder / "hooks" / "plain-output-reminder.sh"
-    ok("A has Concise and the one hook", settings["outputStyle"] == "Concise" and sorted(settings) == ["hooks", "outputStyle"])
+    ok("A has Concise and the one hook", settings["outputStyle"] == "Concise"
+       and sorted(settings) == ["enabledPlugins", "hooks", "outputStyle", "skillOverrides"])
     ok("A's hook is the copy", command.strip("'\"") == str(copy) and copy.read_text() == case.hook.read_text()
        and copy.stat().st_mode & stat.S_IXUSR)
     ok("A has a copy of the rules", (folder / "rules" / "plain-output.md").read_text() == "some rules\n")
@@ -240,8 +247,47 @@ try:
         case = Case()
         case.run(setup, Claude())
         folder = case.home / setup
-        ok("%s has only Concise" % setup, json.loads((folder / "settings.json").read_text()) == {"outputStyle": "Concise"}
-           and not (folder / "rules").exists() and not (folder / "hooks").exists())
+        ok("%s has Concise, and no rules" % setup, setting(case, setup)
+           == {"outputStyle": "Concise", "enabledPlugins": BUILTIN, "skillOverrides": {}} and not (folder / "rules").exists() and not (folder / "hooks").exists())
+
+    # What was in the settings folder before: the other settings stay, and the plugins and skills are off.
+    def signed_in(setup):
+        case = Case()
+        folder = case.home / setup
+        write(folder / "settings.json", json.dumps({
+            "theme": "dark", "outputStyle": "Other", "verbose": True, "hooks": {"Stop": []},
+            "enabledPlugins": {"one@market": True, "two@market": False, "alpha@synced": True},
+            "skillOverrides": {"mine": "on"}}))
+        synced = folder / "plugins" / "synced" / "account_1"
+        write(synced / "alpha" / ".claude-plugin" / "plugin.json", '{"name": "alpha"}')
+        write(synced / "folder-name" / ".claude-plugin" / "plugin.json", '{"name": "beta"}')
+        write(synced / "folder-name" / ".other-plugin" / "plugin.json", '{"name": "not-this"}')
+        write(synced / "alpha.meta.json", "{}")
+        write(folder / "plugins" / "synced" / "account_2" / "gamma" / ".claude-plugin" / "plugin.json", '{"name": "gamma"}')
+        write(folder / "skills" / "synced" / "account_1" / "docs" / "SKILL.md", "text\n")
+        write(folder / "skills" / "own" / "SKILL.md", "text\n")
+        return case
+
+    OFF = dict(BUILTIN, **{n: False for n in ("one@market", "two@market", "alpha@synced", "beta@synced", "gamma@synced")})
+    SKILLS = {"anthropic-skills:docs": "off", "docs": "off", "own": "off", "mine": "off"}
+    for setup in "ABC":
+        case = signed_in(setup)
+        before = (case.home / setup / "settings.json").read_text()
+        case.run(setup, never, "--dry-run")
+        listed = [line for line in case.text.splitlines() if line.startswith("# turns off")]
+        ok("%s: --dry-run prints each plugin and skill that it turns off" % setup,
+           listed == ["# turns off the plugin: " + n for n in sorted(OFF)] + ["# turns off the skill: " + n for n in sorted(SKILLS)])
+        ok("%s: --dry-run doesn't change the settings" % setup, (case.home / setup / "settings.json").read_text() == before)
+        case.run(setup, Claude())
+        settings = setting(case, setup)
+        ok("%s keeps the theme and the other settings" % setup, settings.get("theme") == "dark" and settings.get("verbose") is True
+           and settings["outputStyle"] == "Concise")
+        ok("%s turns every plugin off" % setup, settings.get("enabledPlugins") == OFF)
+        ok("%s turns every skill off" % setup, settings.get("skillOverrides") == SKILLS)
+        ok("%s has no other hook" % setup, list(settings.get("hooks", {})) == (["UserPromptSubmit"] if setup == "A" else []))
+        (case.out / setup / "control-1.json").unlink()
+        case.run(setup, Claude())
+        ok("%s: a second run gives the same settings" % setup, setting(case, setup) == settings)
 
     # Refusals. Each exits 2 before any call, and writes nothing.
     def refuses(name, setup, change, word):
@@ -271,6 +317,20 @@ try:
         refuses("%s with a CLAUDE.md" % setup, setup, make(setup, "CLAUDE.md"), "CLAUDE.md")
         refuses("%s with another rule" % setup, setup, make(setup, "rules/other.md"), "other.md")
     refuses("B with A's rules", "B", make("B", "rules/plain-output.md"), "plain-output.md")
+
+    def bad_file(setup, name, text):
+        def change(case):
+            write(case.home / setup / name, text)
+        return change
+
+    for name, text in (("settings.json", "{oops"), ("settings.json", "[]"), ("settings.json", '{"enabledPlugins": []}'),
+                       ("plugins/synced/a/b/.claude-plugin/plugin.json", "{oops"),
+                       ("plugins/synced/a/b/.claude-plugin/plugin.json", '{"name": ""}')):
+        case, claude = Case(), Claude()
+        bad_file("C", name, text)(case)
+        ok("refuses: %s with %s" % (name, text), case.run("C", claude) == 2 and not claude.calls
+           and "json" in case.text and (case.home / "C" / name).read_text() == text)
+        ok("--dry-run refuses: %s with %s" % (name, text), case.run("C", claude, "--dry-run") == 2 and "json" in case.text)
 
     def real_home(case):
         case.home = case.base / ".claude"

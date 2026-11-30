@@ -7,13 +7,16 @@ A: the plain-output rules, copied from the files that $PLAIN_OUTPUT_RULES and
 $PLAIN_OUTPUT_HOOK name. B: the plugin in this repo. C: no style rules.
 
 Each setup has its own settings folder, $WORD_WRANGLER_TEST_HOME/<setup>, where
-you sign in first. The default is ~/.word-wrangler-test. Each of the 12 prompts
+you sign in first. The default is ~/.word-wrangler-test. Its settings.json keeps
+what it has, except the output style, the hooks, and the plugins and skills of
+the folder and the account, which are turned off. Each of the 12 prompts
 runs twice, in a new session with an empty working folder, and the long session
 runs once. The results are <out>/<setup>/<prompt id>-<1|2>.json and long.json.
 
 A run makes only the results that are missing, so an interrupted run resumes.
 A failed run is saved with the status "failed", and it isn't tried again. To try
-it again, delete its file. --dry-run prints the commands, and changes nothing.
+it again, delete its file. --dry-run prints what it would turn off, and the
+commands, and changes nothing.
 
 Exits 0 when every result is ok, 1 when any failed, 2 when the setup can't be
 used, and 130 when interrupted. Python 3.9, standard library only.
@@ -34,6 +37,7 @@ EVALS = REPO / "skills" / "word-wrangler" / "evals"
 MODEL = "claude-opus-5-5"
 READING = "Read,Glob,Grep"
 TIME_LIMIT = 900                                 # seconds for one message
+BUILTIN = ("cc-plugin-agents-md@builtin", "cc-plugin-easel@builtin")
 KEEP = ("CLAUDE_CODE_ENABLE_TELEMETRY",)         # for a check of the raw requests
 
 
@@ -57,6 +61,48 @@ def source(variable):
     return path
 
 
+def read_object(path):
+    """The JSON object in a file, or an empty one if there's no file."""
+    if not path.exists():
+        return {}
+    try:
+        found = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise Refused("%s can't be read: %s" % (path, error))
+    if not isinstance(found, dict):
+        raise Refused("%s isn't a JSON object" % path)
+    return found
+
+
+def read_settings(folder):
+    """The folder's settings, with its plugins and skills turned off."""
+    path = folder / "settings.json"
+    settings = read_object(path)
+    for key in ("enabledPlugins", "skillOverrides"):
+        if not isinstance(settings.setdefault(key, {}), dict):
+            raise Refused("%s in %s isn't a JSON object" % (key, path))
+    plugins = set(settings["enabledPlugins"]) | set(BUILTIN)
+    for manifest in folder.glob("plugins/synced/*/*/.claude-plugin/plugin.json"):
+        name = read_object(manifest).get("name")
+        if not (isinstance(name, str) and name):
+            raise Refused("%s has no name, so its plugin can't be turned off" % manifest)
+        plugins.add(name + "@synced")
+    skills = set(settings["skillOverrides"])
+    skills.update(p.parent.name for p in folder.glob("skills/*/SKILL.md"))
+    for skill in folder.glob("skills/synced/*/*/SKILL.md"):
+        skills.update((skill.parent.name, "anthropic-skills:" + skill.parent.name))
+    settings["enabledPlugins"] = {name: False for name in sorted(plugins)}
+    settings["skillOverrides"] = {name: "off" for name in sorted(skills)}
+    return settings
+
+
+def print_turned_off(settings):
+    for name in settings["enabledPlugins"]:
+        print("# turns off the plugin: %s" % name)
+    for name in settings["skillOverrides"]:
+        print("# turns off the skill: %s" % name)
+
+
 def prepare(setup):
     """Check and write the settings folder. Raises Refused before it writes anything."""
     folder = config_dir(setup)
@@ -68,7 +114,9 @@ def prepare(setup):
     for path in [folder / "CLAUDE.md"] + rules:
         if os.path.lexists(str(path)) and path not in allowed:
             raise Refused("%s would change the replies, so move it away" % path)
-    settings = {"outputStyle": "Concise"}
+    settings = read_settings(folder)
+    settings["outputStyle"] = "Concise"
+    settings.pop("hooks", None)
     copies = []
     if setup == "A":
         hook = folder / "hooks" / "plain-output-reminder.sh"
@@ -216,11 +264,12 @@ def main(argv=None, call=None):
     folder = options.out / options.setup
     runs = all_runs(options.setup)
     todo = [run for run in runs if not (folder / run.file).exists()]
-    if options.dry_run:
-        for run in todo:
-            run.print_commands()
-        return 0
     try:
+        if options.dry_run:
+            print_turned_off(read_settings(config_dir(options.setup)))
+            for run in todo:
+                run.print_commands()
+            return 0
         if todo:
             if call is None and not shutil.which("claude"):
                 raise Refused("claude isn't on the PATH")
