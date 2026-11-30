@@ -5,9 +5,8 @@ cd "$(dirname "$0")/.."
 bad=0
 ok() { if ! eval "$2" >/dev/null 2>&1; then echo "FAIL $1"; bad=1; fi; }
 
-# The lines that may name a word limit: the design's note that it was removed, and the label in rule 33.
+# The one line that may name a word limit: the design's note that it was removed.
 KNOWN="- Earlier versions said that a chat report is about 120 words. Nobody had measured that number, so it was removed."
-ROW33='| 33 | Never-cut list, word limits, states, numbered choices, and no "I" in posted text. | House |'
 
 ok "plugin name and version"   '[ "$(jq -r .name .claude-plugin/plugin.json)" = word-wrangler ] && [ "$(jq -r .version .claude-plugin/plugin.json)" = 0.3.0 ]'
 ok "marketplace lists the plugin at ./" '[ "$(jq -r ".plugins[0].name + \" \" + .plugins[0].source" .claude-plugin/marketplace.json)" = "word-wrangler ./" ]'
@@ -31,9 +30,8 @@ ok "no text has a word limit for replies" '(
   n=0
   for f in hooks/*.md skills/word-wrangler/SKILL.md docs/design.md README.md scripts/count; do
     n=$((n + 1)); [ -s "$f" ] || exit 1
-    allowed=$ROW33; [ "$f" != docs/design.md ] || allowed="$ROW33
-$KNOWN"
-    if grep -vxF -e "$allowed" "$f" | grep -iE "120|word limit|words or fewer"; then exit 1; fi
+    text=$(cat "$f"); [ "$f" != docs/design.md ] || text=$(grep -vxF -e "$KNOWN" "$f")
+    if grep -iE "120|word limit|words or fewer" <<<"$text"; then exit 1; fi
   done
   [ "$n" = 7 ]
 )'
