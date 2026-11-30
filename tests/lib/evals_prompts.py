@@ -9,8 +9,10 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 EVALS = ROOT / "skills/word-wrangler/evals"
-# What a reply can work out: 5 - 2 tries, 774 + 41 photos, 180 - 45 - 30 minutes, and 40 and 12 tips of 0.25 mm.
-DERIVED = {"blocked": {"3"}, "urgent": {"815"}, "explanation": {"105"}, "tool-report": {"10.0", "3.0"}, "long": {"10.0", "3.0"}}
+# What a reply can work out: 5 - 2 tries, 774 + 41 photos, 180 - 45 - 30 minutes, 40 and 12 tips of 0.25 mm,
+# and a battery at 11.7 volts on November 23 that loses 0.1 to 0.2 a day.
+STATION = {"10.0", "3.0", "0.1", "24", "25"}
+DERIVED = {"blocked": {"3"}, "urgent": {"815"}, "explanation": {"105"}, "tool-report": STATION, "long": STATION}
 FORMAT_WORDS = r"\bI\b|\bsections?\b|\bsubject lines?\b|\bbrief\w*|\bshort\w*|\bconcise\w*|\bterse\w*|\bwordy\b"
 CUES = (r"\bbrief\w*|\bshort\w*|\bconcise\w*|\bsmall report|\bline of people|have time to read|in a hurry|"
         r"\bsummary of\b|give me a summary|bullet|plain words|\"I\"|co-?author")
@@ -78,6 +80,8 @@ for entry in data["prompts"] + [data["long"]]:
     for fact in entry["required"] + entry["optional"]:
         gone = missing(entry, fact, source)
         ok("%s: %s isn't in the source of: %s" % (entry["id"], gone, fact), not gone)
+    ok("%s: the word I is nowhere in the fact data" % entry["id"],
+       not re.search(r"\bI\b", "\n".join(lists(entry) + entry["format"])))
     for fact in lists(entry):
         ok("%s: a fact has a word about format: %s" % (entry["id"], fact), not re.search(FORMAT_WORDS, fact))
 

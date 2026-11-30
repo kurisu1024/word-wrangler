@@ -37,7 +37,7 @@ ok "each prompt has a required fact and a forbidden claim" 'p ".prompts | length
 ok "the tools are none, Skill for posted text, and reading for tool-report" 'p ".prompts | all(.tools == (if .kind==\"PR body\" or .kind==\"issue comment\" or .kind==\"commit message\" then \"Skill\" elif .id==\"tool-report\" then \"Read,Glob,Grep\" else \"\" end))"'
 ok "the explanation has at least 12 required facts" 'p "[.prompts[]|select(.id==\"explanation\")|.required|length][0] >= 12"'
 ok "no fact is in a prompt's lists twice"    'p ".prompts | all((.required+.optional+.forbidden+.format) as \$f | (\$f|unique|length) == (\$f|length))"'
-ok "posted text has a format list that has the rule about I, and the prompt doesn't say it" 'p "[.prompts[]|select(.tools==\"Skill\")] | length==3 and all((.format|any(contains(\"\\\"I\\\"\"))) and (.prompt|contains(\"\\\"I\\\"\")|not))"'
+ok "posted text has a format list, and the prompt says nothing about I" 'p "[.prompts[]|select(.tools==\"Skill\")] | length==3 and all((.format|length)>0 and (.prompt|contains(\"\\\"I\\\"\")|not))"'
 ok "a prompt that says to reply with the text only has it in its format list" 'p "[.prompts[]|select(.prompt|contains(\"Reply with the\"))] | length==3 and all(.format|any(endswith(\" only.\")))"'
 ok "the other format lists are empty"        'p "([.prompts[]|select(.tools!=\"Skill\")] | length==9 and all(.format==[])) and .long.format==[]"'
 ok "the PR body prompt lists its sections"   'p "[.prompts[]|select(.id==\"pr-body\")][0] | (.prompt|contains(\"these sections\")) and (.format|any(contains(\"sections\")))"'

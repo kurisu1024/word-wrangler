@@ -1,190 +1,163 @@
 #!/usr/bin/env python3
 """Run the eval prompts in one setup, and save each reply.
 
-Usage: run --setup <A|B|C> --out <folder> [--dry-run]
-
-A: the plain-output rules, copied from the files that $PLAIN_OUTPUT_RULES and
-$PLAIN_OUTPUT_HOOK name. B: the plugin in this repo. C: no style rules.
+Usage: run --setup <A|B|C> --out <folder> [--max-cost <usd>] [--trace] [--dry-run]
 
 Each setup has its own settings folder, $WORD_WRANGLER_TEST_HOME/<setup>, where
-you sign in first. The default is ~/.word-wrangler-test. Its settings.json keeps
-what it has, except the output style, the hooks, and the plugins and skills of
-the folder and the account, which are turned off. Each of the 12 prompts
+you sign in first. The default is ~/.word-wrangler-test. See setup_folder.py for
+what's in each setup, and claude_call.py for the command. Each of the 12 prompts
 runs twice, in a new session with an empty working folder, and the long session
-runs once. The results are <out>/<setup>/<prompt id>-<1|2>.json and long.json.
+runs once.
 
-A run makes only the results that are missing, so an interrupted run resumes.
-A failed run is saved with the status "failed", and it isn't tried again. To try
-it again, delete its file. --dry-run prints what it would turn off, and the
-commands, and changes nothing.
+The results are <out>/<setup>/<prompt id>-<1|2>.json and long.json. Beside the
+folder, <setup>-manifest.json has the versions, and <setup>-calls.jsonl has a
+line for each call, with its cost. <out> and the test home can't be in this repo.
 
-Exits 0 when every result is ok, 1 when any failed, 2 when the setup can't be
-used, and 130 when interrupted. Python 3.9, standard library only.
+A run makes only the results that are missing, so an interrupted run resumes. It
+stops if the manifest's versions are no longer the same. A failed run is saved
+with the status "failed", and it isn't tried again. To try it again, delete its
+file. These stop the run with no result file: an account error, such as a usage
+limit, a second failure in a row, and a total for the setup over --max-cost.
+
+--max-cost  in US dollars, 60 if it isn't given
+--trace     pass on OTEL_* and CLAUDE_CODE_ENABLE_TELEMETRY. A's rules can then
+            be in the trace.
+--dry-run   print the settings that change, and the commands, and change nothing
+
+Exits 0 when every result is ok, 1 when any failed, 2 when something can't be
+used, 3 when the run stopped early, and 130 when it was interrupted. Python 3.9,
+standard library only.
 """
 import argparse
+import contextlib
+import hashlib
 import json
+import math
 import os
 import pathlib
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import uuid
 
-REPO = pathlib.Path(__file__).resolve().parents[2]
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+import claude_call  # noqa: E402
+import setup_folder  # noqa: E402
+from claude_call import EFFORT, MODEL, READING  # noqa: E402
+from setup_folder import REPO, Refused, SetupFolder  # noqa: E402
+
 EVALS = REPO / "skills" / "word-wrangler" / "evals"
-MODEL = "claude-opus-5-5"
-READING = "Read,Glob,Grep"
-TIME_LIMIT = 900                                 # seconds for one message
-BUILTIN = ("cc-plugin-agents-md@builtin", "cc-plugin-easel@builtin")
-KEEP = ("CLAUDE_CODE_ENABLE_TELEMETRY",)         # for a check of the raw requests
 
 
-class Refused(Exception):
-    """The setup can't be used."""
+class Stopped(Exception):
+    """The run can't go on. What it has so far stays."""
 
 
-# --- the settings folders --------------------------------------------------
+# --- the files in the out folder -----------------------------------------------
 
-def config_dir(setup):
-    home = os.environ.get("WORD_WRANGLER_TEST_HOME") or "~/.word-wrangler-test"
-    return pathlib.Path(os.path.abspath(os.path.expanduser(home))) / setup
+def check_out(out, folder):
+    """Refuse an out folder that can't take a result, before any call is paid for."""
+    parts = []
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        handle, part = tempfile.mkstemp(dir=str(out), prefix=".part-")
+        os.close(handle)
+        parts = [part, str(folder / os.path.basename(part))]
+        os.link(parts[0], parts[1])
+    except OSError as error:
+        raise Refused("results can't be saved in %s: %s" % (out, error))
+    finally:
+        for path in parts:
+            with contextlib.suppress(OSError):
+                os.unlink(path)
 
 
-def source(variable):
-    path = os.environ.get(variable, "")
-    if not path:
-        raise Refused("setup A needs %s, the path of a file, and it isn't set" % variable)
-    if not (os.path.isfile(path) and os.access(path, os.R_OK)):
-        raise Refused("setup A needs %s, and its file can't be read: %s" % (variable, path))
-    return path
+def save(path, result):
+    """Write a result file in one step. Raises FileExistsError if it's already there."""
+    handle, part = tempfile.mkstemp(dir=str(path.parent.parent), prefix=".part-")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as out:
+            json.dump(result, out, indent=2, ensure_ascii=False)
+            out.write("\n")
+        os.link(part, str(path))
+    finally:
+        os.unlink(part)
 
 
-def read_object(path):
-    """The JSON object in a file, or an empty one if there's no file."""
+def read_result(path):
+    result = setup_folder.read_object(path)
+    if "status" not in result:
+        raise Refused("%s isn't a whole result, so delete it or put it back" % path)
+    return result
+
+
+class Calls:
+    """The list of calls: one line for each, so that a call with no result file still counts."""
+
+    def __init__(self, path, max_cost):
+        self.path, self.max_cost, self.total = path, max_cost, 0.0
+        if path.exists():
+            try:
+                for line in path.read_text(encoding="utf-8").splitlines():
+                    self.total += json.loads(line)["cost_usd"] or 0
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                raise Refused("%s can't be read: %s" % (path, error))
+
+    def check_cost(self):
+        if self.total > self.max_cost:
+            raise Stopped("the calls cost %.2f dollars so far, and the limit is %g. To go on, give a larger --max-cost."
+                          % (self.total, self.max_cost))
+
+    def add(self, run, message, answer, status):
+        line = {"prompt": run.name, "run": run.number, "message": message, "status": status}
+        line.update((k, answer[k]) for k in ("why", "exit", "api_error_status", "session_id", "cost_usd"))
+        with open(str(self.path), "a", encoding="utf-8") as out:
+            out.write(json.dumps(line) + "\n")
+        self.total += answer["cost_usd"] or 0
+
+
+# --- the manifest ----------------------------------------------------------------
+
+def plugin_state(repo):
+    """The commit, and a hash of the changes since it, or None if there are none."""
+    def git(*words):
+        try:
+            return subprocess.run(["git", "-C", str(repo)] + list(words), check=True,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
+        except (OSError, subprocess.CalledProcessError) as error:
+            raise Refused("the plugin's commit can't be read: %s" % error)
+
+    changes = git("diff", "--binary", "HEAD")
+    for name in git("ls-files", "--others", "--exclude-standard", "-z").split(b"\0"):
+        if name:
+            path = os.path.join(os.fsencode(str(repo)), name)
+            with open(path, "rb") as new:
+                changes += name + b"\0" + new.read() + b"\0"
+    return {"plugin_commit": git("rev-parse", "HEAD").decode().strip(),
+            "plugin_changes": hashlib.sha256(changes).hexdigest() if changes else None}
+
+
+def check_manifest(path, folder, manifest):
+    """Write the manifest, or refuse to go on if the one that's there is different."""
     if not path.exists():
-        return {}
-    try:
-        found = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as error:
-        raise Refused("%s can't be read: %s" % (path, error))
-    if not isinstance(found, dict):
-        raise Refused("%s isn't a JSON object" % path)
-    return found
+        if any(folder.glob("*.json")):
+            raise Refused("%s has results with no manifest, so use a new --out folder" % folder)
+        path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        return
+    old = setup_folder.read_object(path)
+    changed = sorted(k for k in set(old) | set(manifest) if old.get(k) != manifest.get(k))
+    if changed:
+        raise Refused("the manifest %s is different now: %s. Put that back, or use a new --out folder."
+                      % (path, ", ".join(changed)))
 
 
-def read_settings(folder):
-    """The folder's settings, with its plugins and skills turned off."""
-    path = folder / "settings.json"
-    settings = read_object(path)
-    for key in ("enabledPlugins", "skillOverrides"):
-        if not isinstance(settings.setdefault(key, {}), dict):
-            raise Refused("%s in %s isn't a JSON object" % (key, path))
-    plugins = set(settings["enabledPlugins"]) | set(BUILTIN)
-    for manifest in folder.glob("plugins/synced/*/*/.claude-plugin/plugin.json"):
-        name = read_object(manifest).get("name")
-        if not (isinstance(name, str) and name):
-            raise Refused("%s has no name, so its plugin can't be turned off" % manifest)
-        plugins.add(name + "@synced")
-    skills = set(settings["skillOverrides"])
-    skills.update(p.parent.name for p in folder.glob("skills/*/SKILL.md"))
-    for skill in folder.glob("skills/synced/*/*/SKILL.md"):
-        skills.update((skill.parent.name, "anthropic-skills:" + skill.parent.name))
-    settings["enabledPlugins"] = {name: False for name in sorted(plugins)}
-    settings["skillOverrides"] = {name: "off" for name in sorted(skills)}
-    return settings
-
-
-def print_turned_off(settings):
-    for name in settings["enabledPlugins"]:
-        print("# turns off the plugin: %s" % name)
-    for name in settings["skillOverrides"]:
-        print("# turns off the skill: %s" % name)
-
-
-def prepare(setup):
-    """Check and write the settings folder. Raises Refused before it writes anything."""
-    folder = config_dir(setup)
-    real = pathlib.Path(os.path.expanduser("~/.claude")).resolve()
-    if real in [folder.resolve()] + list(folder.resolve().parents):
-        raise Refused("%s is in ~/.claude, which the evals never change" % folder)
-    allowed = {folder / "rules" / "plain-output.md"} if setup == "A" else set()
-    rules = [p for p in (folder / "rules").rglob("*") if not p.is_dir()]
-    for path in [folder / "CLAUDE.md"] + rules:
-        if os.path.lexists(str(path)) and path not in allowed:
-            raise Refused("%s would change the replies, so move it away" % path)
-    settings = read_settings(folder)
-    settings["outputStyle"] = "Concise"
-    settings.pop("hooks", None)
-    copies = []
-    if setup == "A":
-        hook = folder / "hooks" / "plain-output-reminder.sh"
-        copies = [(source("PLAIN_OUTPUT_RULES"), folder / "rules" / "plain-output.md"),
-                  (source("PLAIN_OUTPUT_HOOK"), hook)]
-        command = {"type": "command", "command": shlex.quote(str(hook))}
-        settings["hooks"] = {"UserPromptSubmit": [{"hooks": [command]}]}
-    folder.mkdir(parents=True, exist_ok=True)
-    for path, copy in copies:
-        copy.parent.mkdir(exist_ok=True)
-        shutil.copyfile(path, str(copy))
-        copy.chmod(0o700)
-    (folder / "settings.json").write_text(json.dumps(settings, indent=2) + "\n")
-
-
-# --- one message -----------------------------------------------------------
-
-def setup_env(setup):
-    return {"CLAUDE_CONFIG_DIR": str(config_dir(setup)), "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
-
-
-def command_for(setup, tools, session=()):
-    command = ["claude", "-p", "--model", MODEL, "--setting-sources", "user",
-               "--strict-mcp-config", "--output-format", "json", "--tools", tools]
-    if tools == "Skill":
-        command += ["--allowedTools", "Skill"]
-    if setup == "B":
-        command += ["--plugin-dir", str(REPO)]
-    return command + list(session)
-
-
-def start_claude(command, env, cwd, text):
-    """Run one command, with the prompt on stdin. Returns its exit status, stdout, and stderr."""
-    try:
-        done = subprocess.run(command, env=env, cwd=cwd, input=text, encoding="utf-8", errors="replace",
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=TIME_LIMIT)
-    except subprocess.TimeoutExpired:
-        return None, "", "no reply in %d seconds" % TIME_LIMIT
-    return done.returncode, done.stdout, done.stderr
-
-
-def read_answer(code, stdout, stderr):
-    try:
-        out = json.loads(stdout)
-    except ValueError:
-        out = None
-    if isinstance(out, list):
-        out = next((e for e in reversed(out) if isinstance(e, dict) and e.get("type") == "result"), None)
-    if not isinstance(out, dict):
-        out = {"error": "the output isn't the JSON of a result"}
-    reply = out.get("result")
-    reply = reply if isinstance(reply, str) else ""
-    failed = code != 0 or bool(out.get("is_error")) or not reply.strip()
-    return {
-        "reply": reply, "words": len(reply.split()), "status": "failed" if failed else "ok", "exit": code,
-        "is_error": out.get("is_error"), "subtype": out.get("subtype"),
-        "error": out.get("error") or out.get("errors"), "turns": out.get("num_turns"),
-        "models_used": sorted(out.get("modelUsage") or {}), "stderr": stderr.strip()[-2000:],
-    }
-
-
-def send(setup, tools, text, cwd, call, session=()):
-    env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE") or k in KEEP}
-    env.update(setup_env(setup))
-    return read_answer(*call(command_for(setup, tools, session), env, cwd, text))
-
-
-# --- the runs --------------------------------------------------------------
+# --- the runs ----------------------------------------------------------------------
 
 class Run:
     """One result file: a prompt's first or second run, or the long session."""
@@ -195,26 +168,36 @@ class Run:
         self.file = "long.json" if name == "long" else "%s-%d.json" % (name, number)
         self.session = str(uuid.uuid4()) if name == "long" else None
 
-    def session_args(self, n):
-        if not self.session:
-            return ()
-        return ("--session-id", self.session) if n == 1 else ("--resume", self.session)
+    def command(self, n):
+        session = ()
+        if self.session:
+            session = ("--session-id", self.session) if n == 1 else ("--resume", self.session)
+        return claude_call.command_for(self.setup, self.tools, session)
 
     def print_commands(self):
-        env = " ".join("%s=%s" % (k, shlex.quote(v)) for k, v in setup_env(self.setup).items())
+        env = " ".join("%s=%s" % (k, shlex.quote(v)) for k, v in claude_call.set_env(self.setup).items())
         for n in range(1, len(self.messages) + 1):
-            command = " ".join(shlex.quote(w) for w in command_for(self.setup, self.tools, self.session_args(n)))
+            command = " ".join(shlex.quote(w) for w in self.command(n))
             print("%s %s  # %s, %s %d" % (env, command, self.name, "message" if self.session else "run",
                                           n if self.session else self.number))
 
-    def make(self, call):
-        with tempfile.TemporaryDirectory(prefix="word-wrangler-eval-") as folder:
+    def send(self, n, env, cwd, call, calls):
+        calls.check_cost()
+        answer = claude_call.read_answer(*call(self.command(n), env, cwd, self.messages[n - 1]), session=self.session)
+        if claude_call.account_error(answer):
+            calls.add(self, n, answer, "account error")
+            raise Stopped("an account error at %s, so it has no result file: %s" % (self.file, describe(answer)))
+        calls.add(self, n, answer, answer["status"])
+        return answer
+
+    def make(self, env, call, calls):
+        with tempfile.TemporaryDirectory(prefix="work-") as folder:
             cwd = os.path.realpath(folder)
             if self.tools == READING:
                 shutil.copytree(str(EVALS / "files"), cwd, dirs_exist_ok=True)
             answers = []
-            for n, text in enumerate(self.messages, 1):
-                answers.append(send(self.setup, self.tools, text, cwd, call, self.session_args(n)))
+            for n in range(1, len(self.messages) + 1):
+                answers.append(self.send(n, env, cwd, call, calls))
                 if answers[-1]["status"] == "failed":
                     break
         result = {"setup": self.setup, "prompt": self.name, "run": self.number, "model": MODEL}
@@ -226,74 +209,124 @@ class Run:
         return result
 
 
+def describe(answer):
+    text = answer["error"] or answer["reply"] or answer["stderr"] or answer["stdout"] or "no output"
+    return "%s (%s)" % (", ".join(answer["why"]), str(text).strip()[:200])
+
+
 def all_runs(setup):
     data = json.loads((EVALS / "evals.json").read_text(encoding="utf-8"))
     runs = [Run(setup, p["id"], n, [p["prompt"]], p["tools"]) for p in data["prompts"] for n in (1, 2)]
     return runs + [Run(setup, "long", 1, data["long"]["messages"], READING)]
 
 
-def save(path, result):
-    """Write a result file in one step. Raises FileExistsError if it's already there."""
-    path = pathlib.Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    handle, part = tempfile.mkstemp(dir=str(path.parent.parent), prefix=".part-")
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8") as out:
-            json.dump(result, out, indent=2, ensure_ascii=False)
-            out.write("\n")
-        os.link(part, str(path))
-    finally:
-        os.unlink(part)
-
-
-def failed_files(folder, runs):
-    found = []
-    for run in runs:
+def make_all(todo, folder, env, call, calls):
+    before = None
+    for n, run in enumerate(todo, 1):
         path = folder / run.file
-        if path.exists() and json.loads(path.read_text(encoding="utf-8")).get("status") != "ok":
-            found.append(path)
-    return found
+        if path.exists():
+            continue
+        result = run.make(env, call, calls)
+        failed = result["status"] == "failed"
+        if failed and before:
+            raise Stopped("two failures in a row: %s, which is saved, and %s, which has no result file: %s"
+                          % (before, run.file, describe(result)))
+        try:
+            save(path, result)
+        except FileExistsError:
+            raise Refused("another run made this result, so that one is kept: %s" % path)
+        except OSError as error:
+            raise Refused("%s can't be saved, and its reply is lost: %s" % (path, error))
+        before = run.file if failed else None
+        print("%d of %d: %s %s: %s" % (n, len(todo), run.setup, run.file, result["status"]), flush=True)
 
 
-def main(argv=None, call=None):
-    parser = argparse.ArgumentParser(usage="run --setup <A|B|C> --out <folder> [--dry-run]")
-    parser.add_argument("--setup", required=True, choices=("A", "B", "C"))
-    parser.add_argument("--out", required=True, type=pathlib.Path)
-    parser.add_argument("--dry-run", action="store_true")
-    options = parser.parse_args(argv)
-    folder = options.out / options.setup
-    runs = all_runs(options.setup)
-    todo = [run for run in runs if not (folder / run.file).exists()]
-    try:
-        if options.dry_run:
-            print_turned_off(read_settings(config_dir(options.setup)))
-            for run in todo:
-                run.print_commands()
-            return 0
-        if todo:
-            if call is None and not shutil.which("claude"):
-                raise Refused("claude isn't on the PATH")
-            prepare(options.setup)
-        for n, run in enumerate(todo, 1):
-            result = run.make(call or start_claude)
-            save(folder / run.file, result)
-            print("%d of %d: %s %s: %s" % (n, len(todo), options.setup, run.file, result["status"]), flush=True)
-    except Refused as reason:
-        print("run: %s" % reason, file=sys.stderr)
-        return 2
-    except FileExistsError as error:
-        print("run: another run made this result, so it's kept: %s" % error.filename2, file=sys.stderr)
-        return 2
-    except KeyboardInterrupt:
-        print("run: interrupted. To go on, run the same command again.", file=sys.stderr)
-        return 130
-    failed = failed_files(folder, runs)
-    print("%d failed, of %d results" % (len(failed), len(runs)))
+def finish(folder, runs, calls):
+    failed = [folder / run.file for run in runs if read_result(folder / run.file)["status"] != "ok"]
+    print("%d failed, of %d results. The calls cost %.2f dollars." % (len(failed), len(runs), calls.total))
     for path in failed:
         print("  %s" % path)
     if failed:
         print("To try a failed run again, delete its file, and run the same command.")
     return 1 if failed else 0
+
+
+def work(options, call, version):
+    setup_folder.check_place(options.out, "--out")
+    place = SetupFolder(options.setup)
+    folder = options.out / options.setup
+    runs = all_runs(options.setup)
+    todo = [run for run in runs if not (folder / run.file).exists()]
+    if options.dry_run:
+        place.print_changes()
+        for run in todo:
+            run.print_commands()
+        return 0
+    for run in runs:
+        if run not in todo:
+            read_result(folder / run.file)
+    calls = Calls(options.out / (options.setup + "-calls.jsonl"), options.max_cost)
+    if todo:
+        env = claude_call.whole_env(options.setup, options.trace)
+        if call is None and not shutil.which("claude"):
+            raise Refused("claude isn't on the PATH")
+        place.read_sources()
+        with place.locked():
+            manifest = {"setup": options.setup, "model": MODEL, "effort": EFFORT, "cli_version": version(env),
+                        "evals_sha256": hashlib.sha256((EVALS / "evals.json").read_bytes()).hexdigest()}
+            manifest.update(plugin_state(REPO))
+            manifest.update(place.hashes())
+            check_out(options.out, folder)
+            check_manifest(options.out / (options.setup + "-manifest.json"), folder, manifest)
+            place.write()
+            make_all(todo, folder, env, call or claude_call.start_claude, calls)
+    return finish(folder, runs, calls)
+
+
+@contextlib.contextmanager
+def ending_cleanly():
+    """Treat a request to end the run like an interruption, so that claude and the folders don't stay."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def interrupt(number, frame):
+        raise KeyboardInterrupt
+
+    before = signal.signal(signal.SIGTERM, interrupt)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, before)
+
+
+def dollars(text):
+    value = float(text)
+    if not (math.isfinite(value) and value > 0):
+        raise ValueError(text)
+    return value
+
+
+def main(argv=None, call=None, version=claude_call.cli_version):
+    parser = argparse.ArgumentParser(usage="run --setup <A|B|C> --out <folder> [--max-cost <usd>] [--trace] [--dry-run]")
+    parser.add_argument("--setup", required=True, choices=("A", "B", "C"))
+    parser.add_argument("--out", required=True, type=lambda text: pathlib.Path(os.path.abspath(text)))
+    parser.add_argument("--max-cost", type=dollars, default=60.0)
+    parser.add_argument("--trace", action="store_true")
+    parser.add_argument("--dry-run", action="store_true")
+    options = parser.parse_args(argv)
+    try:
+        with ending_cleanly():
+            return work(options, call, version)
+    except Refused as reason:
+        print("run: %s" % reason, file=sys.stderr)
+        return 2
+    except Stopped as reason:
+        print("run: stopped: %s" % reason, file=sys.stderr)
+        return 3
+    except KeyboardInterrupt:
+        print("run: interrupted. To go on, run the same command again.", file=sys.stderr)
+        return 130
 
 
 if __name__ == "__main__":
