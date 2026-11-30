@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# Checks scripts/count against small fixtures and the spec's "After" examples.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+bad=0
+ok() { if ! eval "$2" >/dev/null 2>&1; then echo "FAIL $1"; bad=1; fi; }
+
+FX=tests/fixtures/count
+count() { WORD_LIST=$FX/word-list.md scripts/count "$@"; }
+kinds() { local out; out=$(count --json "$@") || { echo ERROR; return; }; jq -r '[.breaks[].kind] | join(",")' <<<"$out"; }
+field() { local out; out=$(count --json "${@:2}") || { echo ERROR; return; }; jq -r "$1" <<<"$out"; }
+
+ok "26-word sentence is one long-sentence" '[ "$(kinds $FX/sentence-26.md)" = long-sentence ]'
+ok "25-word sentence has no break"         '[ -z "$(kinds $FX/sentence-25.md)" ]'
+ok "four short sentences are one long-paragraph" '[ "$(kinds $FX/paragraph-4.md)" = long-paragraph ]'
+ok "three short sentences have no break"   '[ -z "$(kinds $FX/paragraph-3.md)" ]'
+ok "semicolon is one semicolon"            '[ "$(kinds $FX/semicolon.md)" = semicolon ]'
+ok "Done! is one exclamation"              '[ "$(kinds $FX/exclamation.md)" = exclamation ]'
+ok "Please note and utilize are two words" '[ "$(kinds $FX/words.md)" = word,word ]'
+ok "words match without case and across a line break" '[ "$(kinds $FX/words-case.md)" = word,word,word ]'
+ok "a fence, inline code, a block quote, a URL, and a table row count for nothing" '[ -z "$(kinds $FX/skipped.md)" ] && [ "$(field .words $FX/skipped.md)" = 8 ]'
+ok "a version number and a URL stay in one sentence" '[ -z "$(kinds $FX/version.md)" ] && [ "$(kinds $FX/version-plus.md)" = long-paragraph ] && [ -z "$(kinds $FX/splitting.md)" ]'
+ok "a sentence that starts with inline code is its own sentence" '[ "$(kinds $FX/code-starts.md)" = long-paragraph ] && [ -z "$(kinds $FX/code-starts-long.md)" ]'
+ok "inline code between two words of a term is no hit" '[ -z "$(kinds $FX/code-between.md)" ]'
+ok "a curly closing quote ends a sentence" '[ "$(kinds $FX/quote-curly.md)" = long-paragraph ]'
+ok "Wow!!! is one exclamation"             '[ "$(kinds $FX/wow.md)" = exclamation ]'
+ok "an HTML tag is on one line only"       '[ "$(kinds $FX/html.md)" = word ]'
+ok "entries marked no are skipped"         '[ -z "$(kinds $FX/no-entries.md)" ]'
+ok "one item list is one-item-list"        '[ "$(kinds $FX/list-one.md)" = one-item-list ]'
+ok "one nested item is one-item-list"      '[ "$(kinds $FX/list-nested-one.md)" = one-item-list ]'
+ok "steps with a fence between them are no one-item-list" '[ -z "$(kinds $FX/steps-fence.md)" ] && [ -z "$(kinds $FX/steps-fence-flat.md)" ]'
+ok "items with second paragraphs are no one-item-list"  '[ -z "$(kinds $FX/item-paragraphs.md)" ]'
+ok "wrapped items are no one-item-list and keep their words" '[ -z "$(kinds $FX/item-wrapped.md)" ] && [ "$(field .words $FX/item-wrapped.md)" = 12 ]'
+ok "a paragraph or a heading after a blank line ends a list" '[ "$(kinds $FX/list-ends-paragraph.md)" = one-item-list,one-item-list ] && [ "$(kinds $FX/list-ends-heading.md)" = one-item-list,one-item-list ]'
+ok "a fence on the marker line is a fence, and prose after it counts" '[ "$(kinds $FX/fence-on-marker.md)" = semicolon ] && [ "$(field ".breaks[0].line" $FX/fence-on-marker.md)" = 4 ]'
+ok "a backtick fence with a backtick in its info string is prose" '[ "$(kinds $FX/fence-info-backtick.md)" = semicolon,semicolon ]'
+ok "code inside a list item is skipped, indented or tab-indented" '[ -z "$(kinds $FX/item-code.md)" ] && [ -z "$(kinds $FX/item-tab-code.md)" ] && [ -z "$(kinds $FX/tab-code.md)" ]'
+ok "a block quote inside a list item is skipped" '[ -z "$(kinds $FX/item-quote.md)" ] && [ -z "$(kinds $FX/item-marker-quote.md)" ]'
+ok "numbered list of two has no break"     '[ -z "$(kinds $FX/list-two-numbered.md)" ]'
+ok "an item with no end punctuation counts its words" '[ -z "$(kinds $FX/list-no-punct.md)" ] && [ "$(field .words $FX/list-no-punct.md)" = 6 ]'
+ok "121 words with --report is one too-long" '[ "$(kinds --report $FX/words-121.md)" = too-long ]'
+ok "121 words without --report is no break" '[ -z "$(kinds $FX/words-121.md)" ]'
+ok "120 words with --report has no break"   '[ -z "$(kinds --report $FX/words-120.md)" ]'
+ok "too-long is reported at line 1"         '[ "$(field ".breaks[0].line" --report $FX/words-121.md)" = 1 ]'
+ok "empty file: no break, words 0, per100 0" '[ -z "$(kinds $FX/empty.md)" ] && [ "$(field .words $FX/empty.md)" = 0 ] && [ "$(field ".per100 == 0" $FX/empty.md)" = true ]'
+ok "per100 is breaks per 100 words, 2 places" '[ "$(field ".per100 == 20" $FX/lines.md)" = true ] && [ "$(field ".per100 == 33.33" $FX/words.md)" = true ]'
+ok "a missing file exits 2"                 'count $FX/missing.md; [ $? -eq 2 ]'
+ok "a directory exits 2"                    'count $FX; [ $? -eq 2 ]'
+ok "no argument exits 2"                    'count; [ $? -eq 2 ]'
+ok "a break exits 0"                        'count $FX/semicolon.md; [ $? -eq 0 ]'
+ok "- reads standard input"                 '[ "$(echo "Done!" | count --json - | jq -r ".breaks[0].kind")" = exclamation ]'
+ok "plain output is line: kind: detail"     '[ "$(count $FX/semicolon.md)" = "1: semicolon: Tests ran;" ]'
+ok "lines are the original file lines" '[ "$(field "[.breaks[] | \"\(.line) \(.kind)\"] | join(\",\")" $FX/lines.md)" = "4 semicolon,8 word,8 exclamation,14 word" ]'
+ok "words are the prose and list words, not headings or code" '[ "$(field .words $FX/lines.md)" = 20 ]'
+
+# The list is optional: without it, everything else still counts.
+ok "a missing list warns once on stderr, exits 0, and counts the rest" '(
+  err=$(WORD_LIST=$FX/none.md scripts/count --json $FX/words-case.md 2>&1 >/dev/null); rc=$?
+  [ "$rc" -eq 0 ] && [ "$(printf "%s\n" "$err" | wc -l)" -eq 1 ] && [ -n "$err" ] &&
+  [ -z "$(WORD_LIST=$FX/none.md scripts/count --json $FX/words-case.md 2>/dev/null | jq -r ".breaks[].kind")" ]
+)'
+ok "a word list that is not UTF-8 warns once and exits 0" '(
+  tmp=$(mktemp -d); trap "rm -rf $tmp" EXIT
+  printf "| Avoid | Write | Source | Counted |\n| --- | --- | --- | --- |\n| caf\351 | cafe | House | yes |\n" > "$tmp/list.md"
+  err=$(WORD_LIST="$tmp/list.md" scripts/count $FX/semicolon.md 2>&1 >/dev/null); rc=$?
+  [ "$rc" -eq 0 ] && [ "$(printf "%s\n" "$err" | wc -l)" -eq 1 ] && [ -n "$err" ]
+)'
+ok "a missing list still counts a semicolon" '[ "$(WORD_LIST=$FX/none.md scripts/count --json $FX/semicolon.md 2>/dev/null | jq -r ".breaks[0].kind")" = semicolon ]'
+ok "without WORD_LIST, the list is skills/word-wrangler/word-list.md beside scripts/" '(
+  tmp=$(mktemp -d); trap "rm -rf $tmp" EXIT
+  mkdir -p "$tmp/scripts" "$tmp/skills/word-wrangler"
+  cp scripts/count "$tmp/scripts/count"; cp $FX/word-list.md "$tmp/skills/word-wrangler/word-list.md"
+  [ "$(env -u WORD_LIST "$tmp/scripts/count" --json $FX/words.md | jq -r "[.breaks[].kind] | join(\",\")")" = word,word ]
+)'
+
+# Each "After" in the spec passes the checks that a script can make.
+ok "each After in the spec has no long-sentence, semicolon, or too-long" '(
+  tmp=$(mktemp -d); trap "rm -rf $tmp" EXIT
+  n=$(python3 tests/lib/after_blocks.py "$tmp"); [ "$n" -ge 6 ] || exit 1
+  for f in "$tmp"/after-*.md; do
+    hits=$(count --report --json "$f" | jq -r "[.breaks[].kind | select(. == \"long-sentence\" or . == \"semicolon\" or . == \"too-long\")] | length")
+    [ "$hits" -eq 0 ] || { echo "$f: $hits" >&2; exit 1; }
+  done
+)'
+exit "$bad"
