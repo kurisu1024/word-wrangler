@@ -12,6 +12,10 @@ Run on November 30, 2026, with Claude Code 2.1.332 and the 0.2.0 plugin, in a se
 | A session whose mark has an old checksum gets the full rules on its next message, and the mark is updated | Passed |
 | The message after that has the reminder | Passed |
 
-Each request ran once. Not checked: a saved report, a plain document, a session with a keyboard, the desktop app, and a real update from 0.1.0 to 0.2.0. Also not checked: the new subagent text and its last sentence, and a mark left by 0.1.0.
+After the review fixes changed the texts, the first three rows were repeated with the new texts and passed again. The "I" check covered the saved texts, the PR body and a plain document. A request for a plain document, saved as a file, also loaded the skill.
+
+A general-purpose subagent was asked to write an issue comment after the fixes. Its comment has no "I". The log shows the skill in one of the session's requests, but doesn't show whether the subagent was the one that loaded it.
+
+Each request ran once in each round. Not checked: the three-section row with the new texts, a saved report, a session with a keyboard, the desktop app, and a real update from 0.1.0 to 0.2.0. A mark left by 0.1.0 wasn't checked either.
 
 The commit message for a two-line change was 12 lines long.
