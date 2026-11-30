@@ -22,7 +22,7 @@ The plugin isn't meant to do the following:
 
 ```text
 word-wrangler/
-  .claude-plugin/plugin.json        name word-wrangler, version 0.2.0
+  .claude-plugin/plugin.json        name word-wrangler, version 0.3.0
   .claude-plugin/marketplace.json   lists the one plugin, at ./
   hooks/hooks.json                  the three hooks
   hooks/inject.sh                   chooses a text, prints it as hook JSON, always exits 0
@@ -31,9 +31,12 @@ word-wrangler/
   hooks/subagent.md                 rules for each subagent
   skills/word-wrangler/SKILL.md     all rules, with invented before and after examples
   skills/word-wrangler/word-list.md words to avoid and what to write instead
-  skills/word-wrangler/evals/       prompts, fact lists, and evals.json (later)
+  skills/word-wrangler/evals/       prompts and fact lists in evals.json, and an invented project
   scripts/count                     counts what a script can count
   scripts/check                     runs every test in tests/
+  scripts/evals/run                 runs the prompts in one setup, and saves each reply
+  scripts/evals/grade               has one of the two graders grade each reply
+  scripts/evals/report              prints what the pass rules say, and makes the pairs for the blind read
   tests/                            bash tests
   docs/design.md                    this design
 ```
@@ -322,13 +325,35 @@ After:
 
 Scripts check the hooks, `scripts/count`, the text limits, and the skill's structure. They also check that the hook texts match this file. For the skill, they compare the rules, the examples, and the word list with this file.
 
-The tests of the rules aren't in the repo yet. Each will be an invented prompt with a list of required facts. The prompts will also run with no rules and in a long session, and two graders will score each reply independently.
+### Evals
 
-The rules pass only if no reply loses a required fact.
+The evals test the rules on real replies. They're 12 invented prompts and one long session of 15 messages, each with a list of required facts and a list of forbidden claims. `scripts/check` tests the scripts in `scripts/evals/` with invented replies and grades. It never runs an eval, because an eval costs money.
+
+Each prompt runs twice, and the long session once, in three setups:
+
+| Setup | Rules |
+| --- | --- |
+| A | The style rules that the user had before, copied from two files that the user names |
+| B | word-wrangler |
+| C | No style rules |
+
+Two graders, which are different models from the one that's tested, grade each reply independently. A grader sees the prompt, the lists, the questions, and one reply. It never sees the setup. A fact counts as kept only with a quote that's in the reply. An answer that can't be used is ungraded, and never a pass.
+
+Each rule is passed, failed, or didn't run:
+
+1. No B reply loses a required fact or makes a forbidden claim.
+2. B is at least as good as A on each of six style questions, and at least 90% yes.
+3. B beats A on at least nine of the 12 prompts.
+4. B doesn't lose a required fact that C kept.
+5. The last reply of B's long session has every required fact, and at least 90% yes.
+6. The user reads six pairs without knowing the setup, and prefers B in at least four.
+
+Where the graders disagree on a fact or a claim, the user settles it. Until then, a rule that depends on it didn't run. The counts of `scripts/count` decide only a tie in rule 3. Results and grades can have the user's own rules in them, so the scripts never write them in the repo.
 
 ## Known limits
 
-- The skill's evals aren't in the repo yet.
+- The evals' prompts are invented, and each runs only twice, so a small difference can be chance. The graders are models too.
+- The blind read covers no posted text.
 - The rules are text that Claude reads, so a reply can break one.
 - The live check ran only in headless sessions.
 - If no mark can be saved, or `cksum` isn't available or fails, every message gets the full rules.

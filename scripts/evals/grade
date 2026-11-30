@@ -1,0 +1,283 @@
+#!/usr/bin/env python3
+"""Have one of the two graders grade each reply that run made.
+
+Usage: grade --replies <folder> --grader <1|2> --home <settings folder> --out <folder> [--max-cost <usd>] [--dry-run]
+
+--replies is the --out folder of run. --home is a settings folder where you're
+signed in and that has no rules, such as the one of setup C. Its settings are
+made the same as run makes C's. Two graders can use it at the same time, and a
+run of that setup can't.
+
+Each reply gets one call, with no tools, in a new session with an empty working
+folder. The call sees the prompt, the project files if the prompt is about them,
+the numbered lists, the questions, and one reply. It never sees the setup. An
+answer that can't be used gets one retry. After that, the reply is ungraded.
+
+The grades are <out>/grader-<1|2>/<setup>/<prompt id>-<1|2>.json and long.json.
+grader-<1|2>-calls.jsonl has a line for each call, with its cost, and
+grades-manifest.json has what the grades depend on. <out> can't be in this repo,
+in --replies, in --home, or in the test home.
+
+A run makes only the grades that are missing, so an interrupted run resumes. It
+stops under the same rules as run. A failed reply isn't graded. To grade a reply
+again, delete its grade.
+
+--max-cost  in US dollars, 60 if it isn't given
+--dry-run   print the settings and the commands, and change nothing
+
+Exits 0 when every reply has a grade, 1 when any is ungraded, failed, or missing,
+2 when something can't be used, 3 when the run stopped early, and 130 when it was
+interrupted. Python 3.9, standard library only.
+"""
+import argparse
+import os
+import pathlib
+import shlex
+import shutil
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+import claude_call  # noqa: E402
+import grading  # noqa: E402
+import results  # noqa: E402
+import setup_folder  # noqa: E402
+from claude_call import EFFORT  # noqa: E402
+from grading import GRADERS  # noqa: E402
+from results import EVALS, Calls, Stopped, check_out, describe, dollars, ending_cleanly, read_result, save  # noqa: E402
+from setup_folder import REPO, Refused, SetupFolder, inside, sha256  # noqa: E402
+
+SCRIPTS = ("claude_call.py", "grade", "grading.py", "results.py", "setup_folder.py")
+
+
+def files_hash():
+    """One hash for the project files, with their names."""
+    root = EVALS / "files"
+    paths = sorted(p for p in root.rglob("*") if p.is_file())
+    return sha256("".join("%s %s\n" % (sha256(p.read_bytes()), p.relative_to(root)) for p in paths).encode())
+
+
+class Manifest:
+    """What every grade in an --out folder depends on."""
+
+    def __init__(self, out, replies, version, env, place):
+        self.out, self.replies, self.place = out, replies, place
+        self.path = out / "grades-manifest.json"
+        self.version = lambda: version(env)
+        self.start = dict(self.versions(), **place.hashes())
+
+    def versions(self):
+        found = {"graders": {str(n): model for n, model in GRADERS.items()}, "effort": EFFORT, "cli_version": self.version(),
+                 "evals_sha256": sha256((EVALS / "evals.json").read_bytes()), "files_sha256": files_hash(),
+                 "scripts_sha256": {n: sha256((REPO / "scripts" / "evals" / n).read_bytes()) for n in SCRIPTS}}
+        for setup in "ABC":
+            try:
+                found[setup + "_manifest_sha256"] = sha256((self.replies / (setup + "-manifest.json")).read_bytes())
+            except OSError:
+                found[setup + "_manifest_sha256"] = None
+        return found
+
+    def check_start(self):
+        if not self.path.exists():
+            if any(self.out.glob("grader-*/*/*.json")):
+                raise Refused("%s has grades with no manifest, so use a new --out folder" % self.out)
+            try:
+                results.save(self.path, self.start, self.out)
+                return
+            except FileExistsError:
+                pass                         # the other grader made it
+        old = setup_folder.read_object(self.path)
+        changed = sorted(k for k in set(old) | set(self.start) if k not in old or k not in self.start or old[k] != self.start[k])
+        if changed:
+            raise Refused("the manifest %s is different now: %s. Put that back, or use a new --out folder."
+                          % (self.path, ", ".join(changed)))
+
+    def check_now(self):
+        now = dict(self.versions(), **self.place.hashes_now())
+        changed = sorted(k for k in now if now[k] != self.start[k])
+        if changed:
+            raise Stopped("this changed during the run: %s. A call that isn't saved yet has no grade." % ", ".join(changed))
+
+
+class Job:
+    """What each call needs."""
+
+    def __init__(self, options, call, env, temp, calls, manifest):
+        self.call, self.env, self.temp, self.calls, self.manifest = call, env, temp, calls, manifest
+        self.grader, self.model = options.grader, GRADERS[options.grader]
+        self.folder = grader_folder(options)
+
+    def path(self, reply):
+        return self.folder / (reply.key + ".json")
+
+
+def grader_folder(options):
+    return options.out / ("grader-%d" % options.grader)
+
+
+def command_for(options):
+    return claude_call.command_for("C", "", model=GRADERS[options.grader])
+
+
+def send(reply, command, number, job):
+    job.calls.check_cost()
+    job.manifest.check_now()
+    with tempfile.TemporaryDirectory(prefix="work-", dir=job.temp) as cwd:
+        output = job.call(command, job.env, cwd, grading.question(reply.entry, reply.text))
+    answer = claude_call.read_answer(*output, model=job.model)
+    what = {"reply": reply.key, "grader": job.grader, "try": number}
+    if claude_call.account_error(answer):
+        job.calls.add(what, answer, "account error")
+        raise Stopped("an account or connection error at %s, so it has no grade: %s" % (reply.key, describe(answer)))
+    job.calls.add(what, answer, answer["status"])
+    return answer
+
+
+def make(reply, command, job):
+    """The grade of a reply, after one or two calls. The last call's status comes with it."""
+    grade = {"reply": reply.key, "reply_sha256": reply.sha256, "grader": job.grader, "model": job.model, "status": "ungraded",
+             "why": [], "required": {}, "forbidden": {}, "style": {}, "quotes": {}, "format": {}, "notes": "",
+             "cost_usd": 0, "output": ""}
+    for number in (1, 2):
+        answer = send(reply, command, number, job)
+        grade["cost_usd"] += answer["cost_usd"] or 0
+        if answer["status"] == "failed":
+            # Without what the grader wrote, which can have pieces of the reply. The report prints this.
+            grade["why"].append("the call failed: " + ", ".join(answer["why"]))
+            grade["output"] = answer["reply"] or answer["stderr"] or answer["stdout"]
+            continue
+        try:
+            grade.update(grading.read_grade(answer["reply"], reply.entry, reply.text), status="graded", why=[], output="")
+            break
+        except grading.Ungraded as reason:
+            grade["why"].append(str(reason))
+            grade["output"] = answer["reply"]
+    return grade, answer["status"]
+
+
+def make_all(todo, command, job):
+    before = None
+    for n, reply in enumerate(todo, 1):
+        path = job.path(reply)
+        if path.exists():
+            continue
+        grade, status = make(reply, command, job)
+        job.manifest.check_now()
+        if not reply.unchanged():
+            raise Stopped("%s changed during its call, so it has no grade" % reply.key)
+        if status == "failed" and before:
+            raise Stopped("the calls failed for two replies in a row: %s, which is saved as ungraded, and %s, which has no grade: %s"
+                          % (before, reply.key, grade["why"][-1]))
+        try:
+            save(path, grade)
+        except FileExistsError:
+            raise Refused("another run made this grade, so that one is kept: %s" % path)
+        except OSError as error:
+            raise Refused("%s can't be saved, and its grade is lost: %s" % (path, error))
+        before = reply.key if status == "failed" else None
+        print("%d of %d: grader %d, %s: %s" % (n, len(todo), job.grader, reply.key, grade["status"]), flush=True)
+
+
+def check_grade(reply, path):
+    """Refuse a grade that isn't whole, or that's from another reply."""
+    grade = read_result(path)
+    if grade.get("reply") != reply.key or grade.get("reply_sha256") != reply.sha256:
+        raise Refused("%s changed since its grade %s, so delete that or put the reply back" % (reply.key, path))
+    return grade
+
+
+def finish(replies, job):
+    ungraded = [r for r in replies if not r.problem and check_grade(r, job.path(r))["status"] != "graded"]
+    problems = [r for r in replies if r.problem]
+    print("%d ungraded and %d with no reply to grade, of %d. The calls cost %.2f dollars."
+          % (len(ungraded), len(problems), len(replies), job.calls.total))
+    for reply in ungraded:
+        print("  %s: ungraded" % reply.key)
+    for reply in problems:
+        print("  %s: %s" % (reply.key, reply.problem))
+    if ungraded:
+        print("To grade a reply again, delete its file, and run the same command.")
+    return 1 if ungraded or problems else 0
+
+
+def check_places(options):
+    """Where everything is. Returns the folder for the working folders."""
+    setup_folder.check_out_place(options.out)
+    setup_folder.check_place(options.home, "--home")
+    if not options.home.is_dir():
+        raise Refused("--home isn't a folder: %s" % options.home)
+    grading.check_place(options.out, options.replies, "--out")
+    if inside(options.out, options.home):
+        raise Refused("--out is the folder of --home, or is in it: %s" % options.out)
+    temp = setup_folder.temp_dir(options.out)
+    for place, what in ((options.replies, "--replies"), (options.home, "--home")):
+        if inside(temp, place):
+            raise Refused("TMPDIR is %s, or is in it: %s" % (what, temp))
+    return temp
+
+
+def work(options, call, version):
+    temp = check_places(options)
+    place = SetupFolder("C", options.home)
+    grading.run_manifests(options.replies)
+    replies = [reply.load() for reply in grading.all_replies(options.replies)]
+    command, folder = command_for(options), grader_folder(options)
+    if options.dry_run:
+        place.print_changes()
+        for reply in replies:
+            if not reply.problem and not (folder / (reply.key + ".json")).exists():
+                print("%s  # %s" % (" ".join(shlex.quote(w) for w in command), reply.key))
+        return 0
+    if call is None and not shutil.which("claude"):
+        raise Refused("claude isn't on the PATH")
+    for setup in "ABC":
+        check_out(folder, folder / setup)
+    with setup_folder.lock(options.out / (".grader-%d.lock" % options.grader), "grader %d" % options.grader), place.locked(shared=True):
+        todo = [r for r in replies if not r.problem and not (folder / (r.key + ".json")).exists()]
+        for reply in replies:
+            if not reply.problem and reply not in todo:
+                check_grade(reply, folder / (reply.key + ".json"))
+        calls = Calls(options.out / ("grader-%d-calls.jsonl" % options.grader), folder, options.max_cost)
+        env = claude_call.whole_env("C", folder=options.home)
+        manifest = Manifest(options.out, options.replies, version, env, place)
+        manifest.check_start()
+        job = Job(options, call or claude_call.start_claude, env, temp, calls, manifest)
+        if todo:
+            if place.hashes_now() != place.hashes():
+                place.write()
+            make_all(todo, command, job)
+        return finish(replies, job)
+
+
+def folder_path(text):
+    return pathlib.Path(os.path.abspath(text))
+
+
+def main(argv=None, call=None, version=claude_call.cli_version):
+    parser = argparse.ArgumentParser(
+        usage="grade --replies <folder> --grader <1|2> --home <settings folder> --out <folder> [--max-cost <usd>] [--dry-run]")
+    parser.add_argument("--replies", required=True, type=folder_path)
+    parser.add_argument("--grader", required=True, type=int, choices=sorted(GRADERS))
+    parser.add_argument("--home", required=True, type=folder_path)
+    parser.add_argument("--out", required=True, type=folder_path)
+    parser.add_argument("--max-cost", type=dollars, default=60.0)
+    parser.add_argument("--dry-run", action="store_true")
+    options = parser.parse_args(argv)
+    try:
+        with ending_cleanly():
+            return work(options, call, version)
+    except Refused as reason:
+        print("grade: %s" % reason, file=sys.stderr)
+        return 2
+    except Stopped as reason:
+        print("grade: stopped: %s" % reason, file=sys.stderr)
+        return 3
+    except KeyboardInterrupt:
+        print("grade: interrupted. To go on, run the same command again.", file=sys.stderr)
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

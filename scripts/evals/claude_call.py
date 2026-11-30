@@ -22,20 +22,20 @@ ACCOUNT_TEXT = re.compile(
     r"|ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ETIMEDOUT", re.I)
 
 
-def set_env(setup):
-    """The variables that the runner sets."""
-    return {"CLAUDE_CONFIG_DIR": str(config_dir(setup)), "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "DISABLE_AUTOUPDATER": "1"}
+def set_env(setup, folder=None):
+    """The variables that the runner sets. folder is the settings folder, if it isn't the setup's own."""
+    return {"CLAUDE_CONFIG_DIR": str(folder or config_dir(setup)), "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "DISABLE_AUTOUPDATER": "1"}
 
 
-def whole_env(setup, trace=False):
+def whole_env(setup, trace=False, folder=None):
     """Everything that claude gets: the allowed variables, and the ones that the runner sets."""
     env = {k: v for k, v in os.environ.items() if ALLOWED.fullmatch(k) or (trace and TRACE.fullmatch(k))}
-    env.update(set_env(setup))
+    env.update(set_env(setup, folder))
     return env
 
 
-def command_for(setup, tools, session=()):
-    command = ["claude", "-p", "--model", MODEL, "--effort", EFFORT, "--permission-mode", "default",
+def command_for(setup, tools, session=(), model=MODEL):
+    command = ["claude", "-p", "--model", model, "--effort", EFFORT, "--permission-mode", "default",
                "--setting-sources", "user", "--strict-mcp-config", "--output-format", "json", "--tools", tools]
     if tools == "Skill":
         command += ["--allowedTools", "Skill"]
@@ -120,11 +120,11 @@ def own_share(out, before):
     return own, cost, models, total
 
 
-def read_answer(code, stdout, stderr, session=None, before=None):
+def read_answer(code, stdout, stderr, session=None, before=None, model=MODEL):
     """What a result file says about one call.
 
     With a session ID, the reply must come from that session. before is the answer to
-    the session's message before this one.
+    the session's message before this one. The reply must come from model.
     """
     found = result_of(stdout)
     out = found or {}
@@ -140,8 +140,8 @@ def read_answer(code, stdout, stderr, session=None, before=None):
         why.append("the result is an error")
     if not reply.strip():
         why.append("there's no reply")
-    if MODEL not in [re.sub(r"\[.*\]$", "", m) for m in models]:
-        why.append("the reply isn't from %s" % MODEL)
+    if model not in [re.sub(r"\[.*\]$", "", m) for m in models]:
+        why.append("the reply isn't from %s" % model)
     if session and out.get("session_id") != session:
         why.append("the reply is from another session")
     return {

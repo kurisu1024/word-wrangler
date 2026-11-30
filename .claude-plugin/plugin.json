@@ -1,7 +1,7 @@
 {
   "name": "word-wrangler",
   "description": "Makes Claude's replies clear and easy to act on, using wording rules from the Google developer documentation style guide.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "license": "MIT",
   "author": {
     "name": "Chris Clark"

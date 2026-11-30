@@ -174,11 +174,28 @@ def settings_sha256(settings):
     return sha256(json.dumps(settings, sort_keys=True).encode())
 
 
+@contextlib.contextmanager
+def lock(path, what, shared=False):
+    """Hold a lock file, or refuse to go on."""
+    try:
+        handle = os.open(str(path), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    except OSError as error:
+        raise Refused("the lock can't be used: %s" % error)
+    try:
+        try:
+            fcntl.flock(handle, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
+        except OSError:
+            raise Refused("another run is using %s" % what)
+        yield
+    finally:
+        os.close(handle)
+
+
 class SetupFolder:
     """A checked settings folder. Nothing is written until write()."""
 
-    def __init__(self, setup):
-        self.setup, self.folder = setup, config_dir(setup)
+    def __init__(self, setup, folder=None):
+        self.setup, self.folder = setup, folder or config_dir(setup)
         check_place(test_home(), "the test home")
         check_place(self.folder, "the settings folder")
         check_folder(setup, self.folder)
@@ -217,22 +234,17 @@ class SetupFolder:
             print("# turns off the skill: %s" % name)
 
     @contextlib.contextmanager
-    def locked(self):
-        """Hold the setup's lock, so that two runs can't use one settings folder."""
+    def locked(self, shared=False):
+        """Hold the setup's lock, so that two runs can't use one settings folder.
+
+        The two graders can share one. They keep a run out, and a run keeps them out.
+        """
         try:
             self.folder.parent.mkdir(parents=True, exist_ok=True)
-            path = str(self.folder.parent / (self.setup + ".lock"))
-            handle = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         except OSError as error:
             raise Refused("the test home can't be used: %s" % error)
-        try:
-            try:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError:
-                raise Refused("another run is using setup %s" % self.setup)
+        with lock(self.folder.parent / (self.folder.name + ".lock"), "setup %s" % self.setup, shared):
             yield
-        finally:
-            os.close(handle)
 
     def make_folder(self):
         try:

@@ -30,6 +30,8 @@ scripts/check
 
 The script runs every executable `tests/*-test` file and exits with 1 if any of them fails. The tests need Bash, Python 3, and `jq`.
 
+To test the rules on real replies, which needs a Claude account and costs money, use `run`, `grade`, and `report` in `scripts/evals`.
+
 To check one file, run `scripts/count <file>`. It reports long sentences, long paragraphs, semicolons, exclamation points, one-item lists, and words to avoid.
 
 ## Turn it off

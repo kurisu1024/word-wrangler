@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Checks the prompts and fact lists in skills/word-wrangler/evals/, and scripts/evals/run.
-# No case starts claude: the command runs only with --dry-run, and the cases in
-# tests/lib/evals_run.py put a fake in place of the one function that starts it.
+# Checks the prompts and fact lists in skills/word-wrangler/evals/, and the three
+# commands in scripts/evals/: run, grade, and report. No case starts claude: run works
+# only with --dry-run, and the cases in tests/lib/evals_run.py and evals_grade.py put a
+# fake in place of the one function that starts it.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 bad=0
@@ -78,4 +79,15 @@ ok "posted-text prompts allow only the Skill tool" 'dry B | grep "pr-body" | gre
 ok "a setup other than A, B, and C is refused" 'scripts/evals/run --setup D --out "$base/out" --dry-run 2> "$base/err"; [ "$?" = 2 ] && grep -q "invalid choice" "$base/err"'
 ok "the rules of setup A aren't in the repo" '[ -s scripts/evals/run ] && ! git ls-files -co --exclude-standard | grep -q "plain-output"'
 python3 -B tests/lib/evals_run.py || bad=1
+
+# The graders and the report.
+mkdir "$base/in"
+for c in grade report; do
+  ok "$c can be run, and says what it needs"  '(scripts/evals/'$c' 2> "$base/err"; [ "$?" = 2 ] && grep -q -- "--replies" "$base/err" && scripts/evals/'$c' --help | grep -q "^usage: '$c' ")'
+done
+ok "grade refuses replies that aren't there" '(scripts/evals/grade --replies "$base/gone" --grader 1 --home "$base/in" --out "$base/o" 2> "$base/err"; [ "$?" = 2 ] && grep -q "^grade: --replies" "$base/err")'
+ok "report refuses replies that aren't there" '(scripts/evals/report --replies "$base/gone" --grades "$base/in" --out "$base/o" 2> "$base/err"; [ "$?" = 2 ] && grep -q "^report: --replies" "$base/err")'
+ok "grade and report make no file before that" '[ ! -e "$base/o" ] && [ ! -e "$base/home" ]'
+python3 -B tests/lib/evals_grade.py || bad=1
+python3 -B tests/lib/evals_report.py || bad=1
 exit "$bad"
