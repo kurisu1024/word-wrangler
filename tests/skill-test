@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Checks skills/word-wrangler/SKILL.md against the design and the hook texts.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+bad=0
+ok() { if ! eval "$2" >/dev/null 2>&1; then echo "FAIL $1"; bad=1; fi; }
+
+DIR=skills/word-wrangler
+SKILL=$DIR/SKILL.md
+DESIGN=docs/design.md
+DESC='Use before writing a PR body, an issue comment, a commit message, a document, or a report saved to a file for a person to read.'
+HEADINGS="What it's for|Never cut|Who decides|Rules|House rules|Layout|Word list|Examples|Last read|"
+NEVER_CUT='failures|failing output that matters|skipped steps|risks|uncertainty|security warnings|confirmations for actions that can'\''t be undone|questions that block the work'
+
+# section <file> <heading>: the lines under "## <heading>", up to the next one.
+section() { awk -v h="## $2" '/^## /{p=($0==h);next} p' "$1"; }
+# rules <file>: the numbered table rows of the Rules section.
+rules() { section "$1" Rules | grep -E '^\| [0-9]+ \|'; }
+# deciders: the two "Who decides" paragraphs of full.md, one sentence for each line.
+deciders() {
+  awk '/^Who decides: /{p=1} /^Shape$/{p=0} p && NF' hooks/full.md |
+    sed 's/^Who decides: the/The/' | awk '{gsub(/\. /, ".\n"); print}'
+}
+# own: the skill without its frontmatter and its examples.
+own() { awk 'NR<=4{next} /^## /{p=($0!="## Examples")} NR>4 && (p || !seen) {print} /^## /{seen=1}' "$SKILL"; }
+
+ok "the frontmatter is the name and the description only" '[ "$(sed -n 1,4p "$SKILL")" = "$(printf "%s\n" --- "name: word-wrangler" "description: $DESC" ---)" ]'
+ok "the skill is at most 2,500 words"       '[ -s "$SKILL" ] && [ "$(wc -w < "$SKILL")" -le 2500 ]'
+ok "the sections are in order"              '[ "$(grep "^## " "$SKILL" | sed "s/^## //" | tr "\n" "|")" = "$HEADINGS" ]'
+ok "the design has rules 1 to 33, once each" '[ "$(rules "$DESIGN" | cut -d" " -f2)" = "$(seq 1 33)" ]'
+ok "the skill has rules 1 to 33, once each" '[ "$(rules "$SKILL" | cut -d" " -f2)" = "$(seq 1 33)" ] && [ "$(grep -cE "^\| [0-9]+ \|" "$SKILL")" = 33 ]'
+ok "each rule and its source match the design" '[ -n "$(rules "$SKILL")" ] && [ "$(rules "$SKILL")" = "$(rules "$DESIGN")" ]'
+ok "never-cut comes before the rules"       '[ "$(grep -n "^## Never cut$" "$SKILL" | cut -d: -f1)" -lt "$(grep -n "^## Rules$" "$SKILL" | cut -d: -f1)" ]'
+ok "never-cut names every kind"             '(
+  text=$(section "$SKILL" "Never cut" | tr "A-Z\n" "a-z ")
+  IFS="|"; n=0
+  for kind in $NEVER_CUT; do
+    n=$((n + 1))
+    case "$text" in *"$kind"*) ;; *) exit 1 ;; esac
+    grep "^Never cut" hooks/full.md | grep -qF "$kind" || exit 1
+  done
+  [ "$n" = 8 ]
+)'
+ok "who decides has the four parts of full.md, in order" '[ "$(deciders | wc -l)" -eq 4 ] && [ "$(section "$SKILL" "Who decides" | grep -E "^[0-9]+\. ")" = "$(deciders | awk "{print NR \". \" \$0}")" ]'
+ok "the design has seven examples"          '[ "$(section "$DESIGN" Examples | grep -oE "^### [0-9]+" | tr -dc "0-9")" = 1234567 ]'
+ok "the examples match the design, word for word" '[ "$(section "$SKILL" Examples | grep -c "^### ")" = 7 ] && [ "$(section "$SKILL" Examples)" = "$(section "$DESIGN" Examples)" ]'
+ok "the skill links to the word list"       'section "$SKILL" "Word list" | grep -qF "](word-list.md)"'
+ok "every relative link resolves"           '(
+  n=0
+  for link in $(grep -oE "\]\([^)]+\)" "$SKILL" | sed -e "s/^](//" -e "s/)$//" | grep -v "^https://"); do
+    n=$((n + 1)); [ -f "$DIR/$link" ] || exit 1
+  done
+  [ "$n" -ge 1 ]
+)'
+ok "posted text never says I"               'section "$SKILL" "House rules" | grep -qF "PR bodies, issue comments, and commit messages never say \"I\"."'
+ok "the last read has ten lines"            '[ "$(section "$SKILL" "Last read" | grep -c "^- \[ \] ")" = 10 ] && [ "$(section "$SKILL" "Last read" | grep -cE "^ *([-*+]|[0-9]+\.) ")" = 10 ]'
+ok "the skill names no owner"               '[ -s "$SKILL" ] && for n in $(jq -r .author.name .claude-plugin/plugin.json); do ! grep -qiw "$n" "$SKILL" || exit 1; done'
+ok "the skill's own text has no break"      'out=$(own | scripts/count --json -) && [ "$(jq -r .words <<<"$out")" -gt 300 ] && [ "$(jq -r ".breaks | length" <<<"$out")" = 0 ]'
+exit "$bad"

@@ -51,6 +51,25 @@ withstub() {
   mkdir -p "$root/stub"; printf '#!/bin/bash\n%s\n' "$1" > "$root/stub/jq"; chmod +x "$root/stub/jq"
   fallback_json "$(call "$2" "$P" 'PATH="$root/stub:$PATH"')" "$3" && [ -z "$(ls -A "$data")" ]
 }
+# sum: the checksum that a mark holds. setold <content>: a mark with that content, written before the script runs.
+sum() { cksum < "$root/hooks/full.md"; }
+setold() { mkdir -p "$data/sessions"; printf '%s' "$1" > "$data/sessions/abc-1"; }
+mark() { cat "$data/sessions/abc-1"; }
+# nosum <body> <mode>: with that cksum first on PATH, full is printed and no mark is set.
+# An empty body means no cksum at all: PATH has only the other tools.
+nosum() {
+  local path='$root/stub:$PATH' tool
+  mkdir -p "$root/stub"
+  if [ -n "$1" ]; then
+    printf '#!/bin/bash\n%s\n' "$1" > "$root/stub/cksum"; chmod +x "$root/stub/cksum"
+  else
+    path='$root/stub'
+    for tool in jq cat dirname mkdir find; do ln -sf "$(command -v $tool)" "$root/stub/$tool"; done
+  fi
+  [ "$(call "$2" "$P" "PATH=\"$path\"" | text)" = "$(cat hooks/full.md)" ] && [ -z "$(ls -A "$data")" ]
+}
+STUB_SUMFAIL='echo "1 2"; echo oops >&2; exit 1'
+STUB_SUMEMPTY='exit 0'
 # Every case also asserts exit status 0 and an empty stderr.
 ok() {
   : > "$errlog"; : > "$rclog"; fresh
@@ -105,6 +124,22 @@ ok "no jq: a JSON fallback for subagent"      'nojq subagent SubagentStart'
 ok "jq fails only on -n: fallback, no mark"   'withstub "$STUB_NFAIL" session SessionStart && withstub "$STUB_NFAIL" prompt UserPromptSubmit && withstub "$STUB_NFAIL" subagent SubagentStart'
 ok "jq always fails: fallback, no mark"       'withstub "$STUB_ALLFAIL" session SessionStart && withstub "$STUB_ALLFAIL" prompt UserPromptSubmit && withstub "$STUB_ALLFAIL" subagent SubagentStart'
 ok "jq prints nothing on -n: fallback, no mark" 'withstub "$STUB_NEMPTY" session SessionStart && withstub "$STUB_NEMPTY" prompt UserPromptSubmit'
+ok "session writes the checksum in the mark"  'run session "$S" >/dev/null; [ -n "$(sum)" ] && [ "$(mark)" = "$(sum)" ]'
+ok "session replaces an old checksum"         'setold "1 2"; run session "$S" >/dev/null; [ "$(mark)" = "$(sum)" ]'
+ok "prompt writes the checksum in the mark"   'run prompt "$P" >/dev/null; [ "$(mark)" = "$(sum)" ]'
+ok "a mark with the current checksum prints the reminder" 'setold "$(sum)"; [ "$(run prompt "$P" | text)" = "$(cat hooks/reminder.md)" ] && [ "$(mark)" = "$(sum)" ]'
+ok "a mark with an old checksum prints full and is updated" 'setold "1 2"; [ "$(run prompt "$P" | text)" = "$(cat hooks/full.md)" ] && [ "$(mark)" = "$(sum)" ] && [ "$(run prompt "$P" | text)" = "$(cat hooks/reminder.md)" ]'
+ok "an empty mark prints full and is updated" 'setold ""; [ "$(run prompt "$P" | text)" = "$(cat hooks/full.md)" ] && [ "$(mark)" = "$(sum)" ] && [ "$(run prompt "$P" | text)" = "$(cat hooks/reminder.md)" ]'
+ok "a changed full.md is printed once"        'run session "$S" >/dev/null; echo "One more rule." >> "$root/hooks/full.md"; [ "$(run prompt "$P" | text)" = "$(cat "$root/hooks/full.md")" ] && [ "$(run prompt "$P" | text)" = "$(cat hooks/reminder.md)" ]'
+ok "an unreadable mark prints full"           'setold "$(sum)"; chmod 000 "$data/sessions/abc-1"; [ "$(run prompt "$P" | text)" = "$(cat hooks/full.md)" ]'
+ok "a folder in place of the mark prints full" 'mkdir -p "$data/sessions/abc-1"; [ "$(run prompt "$P" | text)" = "$(cat hooks/full.md)" ]'
+ok "an old checksum and no full text: fallback, mark unchanged" 'setold "1 2"; rm "$root/hooks/full.md"; [ "$(run prompt "$P" | text)" = "$FALLBACK" ] && [ "$(mark)" = "1 2" ]'
+ok "a mark and no full text: fallback, mark unchanged" 'setold "$(sum)"; old=$(mark); rm "$root/hooks/full.md"; [ "$(run prompt "$P" | text)" = "$FALLBACK" ] && [ "$(mark)" = "$old" ]'
+ok "cksum missing: full, no mark"             'nosum "" session && nosum "" prompt && nosum "" prompt'
+ok "cksum fails: full, no mark"               'nosum "$STUB_SUMFAIL" session && nosum "$STUB_SUMFAIL" prompt && nosum "$STUB_SUMFAIL" prompt'
+ok "cksum prints nothing: full, no mark"      'nosum "$STUB_SUMEMPTY" session && nosum "$STUB_SUMEMPTY" prompt && nosum "$STUB_SUMEMPTY" prompt'
+ok "cksum fails with an empty mark: full, mark stays empty" 'setold ""; mkdir "$root/stub"; printf "#!/bin/bash\nexit 1\n" > "$root/stub/cksum"; chmod +x "$root/stub/cksum"; [ "$(call prompt "$P" "PATH=\"\$root/stub:\$PATH\"" | text)" = "$(cat hooks/full.md)" ] && [ ! -s "$data/sessions/abc-1" ]'
+ok "subagent does not call cksum"             'mkdir "$root/stub"; printf "#!/bin/bash\ntouch \"%s/called\"\n" "$root" > "$root/stub/cksum"; chmod +x "$root/stub/cksum"; [ "$(call subagent "$A" "PATH=\"\$root/stub:\$PATH\"" | text)" = "$(cat hooks/subagent.md)" ] && [ ! -e "$root/called" ]'
 ok "an unknown mode prints nothing"           '[ -z "$(run bogus "$P")" ]'
 ok "an unknown mode drains stdin"             '[ -z "$(run bogus "$BIG")" ]'
 ok "no jq drains stdin"                       'nojq_big() { fallback_json "$(call prompt "$BIG" "PATH=/nonexistent")" UserPromptSubmit; }; nojq_big'

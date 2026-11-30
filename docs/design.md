@@ -22,7 +22,7 @@ The plugin isn't meant to do the following:
 
 ```text
 word-wrangler/
-  .claude-plugin/plugin.json        name word-wrangler, version 0.1.0
+  .claude-plugin/plugin.json        name word-wrangler, version 0.2.0
   .claude-plugin/marketplace.json   lists the one plugin, at ./
   hooks/hooks.json                  the three hooks
   hooks/inject.sh                   chooses a text, prints it as hook JSON, always exits 0
@@ -40,8 +40,8 @@ word-wrangler/
 
 ### How the rules arrive
 
-1. `SessionStart`, on `startup`, `clear`, and `compact`, adds `full.md` and marks the session as having it.
-2. `UserPromptSubmit` checks for that mark, by session ID, in the plugin's data folder. If the mark is missing, it adds `full.md` and sets the mark. Otherwise, it adds `reminder.md`.
+1. `SessionStart`, on `startup`, `clear`, and `compact`, adds `full.md` and marks the session as having it. The mark is a file that holds the checksum of `full.md`.
+2. `UserPromptSubmit` checks for that mark, by session ID, in the plugin's data folder. If the mark is missing, or an update changed the checksum, it adds `full.md` and sets the mark. Otherwise, it adds `reminder.md`.
 3. `SubagentStart` adds `subagent.md`.
 
 Step 2 covers a session that was open before the plugin was installed. After `/reload-plugins`, the docs list no session-start event, so the first message brings the full rules. It also covers a resumed session that started without the plugin. A resumed session that had the plugin has the full rules in its history.
@@ -63,9 +63,13 @@ WORD-WRANGLER: how this user reads replies
 
 The user reads each reply once, while doing other work. A reply works when they can act on it after one reading. These rules apply to replies and to anything written for the user to read.
 
-Never cut, whatever the limit: failures, failing output that matters, skipped steps, risks, and uncertainty. Also never cut security warnings, confirmations for actions that can't be undone, and questions that block the work. When a box or a one-line answer is too small, give the worst item and the count there. Put the rest in the message.
+Never cut, whatever the limit: failures, failing output that matters, skipped steps, risks, and uncertainty. Also never cut security warnings, confirmations for actions that can't be undone, and questions that block the work.
 
-Who decides: the user's request and a required format come first. Project and user instructions decide what to do and what to include. Skills keep their structure, such as required sections. These rules decide wording, over any output style.
+When a box or a one-line answer is too small, give the worst item and the count there. Put the rest in the message.
+
+Who decides: the user's request and a required format come first. Project and user instructions decide what to do and what to include.
+
+Skills keep their structure, such as required sections. These rules decide wording, over any output style.
 
 Shape
 - The first sentence is the outcome or the answer. A yes-or-no question gets yes or no first.
@@ -92,7 +96,11 @@ Before a PR body, an issue comment, a commit message, a document, or a saved rep
 ### Text of `hooks/reminder.md`
 
 ```text
-WORD-WRANGLER reminder. The user reads each reply once, while doing other work. The first sentence is the outcome or the answer. Everything the user must do is in one place, with steps numbered. Failures, skipped steps, risks, and uncertainty are never cut, even from a short box. Words are plain and literal, and names are explained or left out. A report to the user is about 120 words. A report to an agent keeps every fact. Project and user instructions decide content.
+WORD-WRANGLER reminder. The user reads each reply once, while doing other work. The first sentence is the outcome or the answer.
+
+Everything the user must do is in one place, with steps numbered. Failures, skipped steps, risks, and uncertainty are never cut, even from a short box. Words are plain and literal, and names are explained or left out.
+
+A report to the user is about 120 words. A report to an agent keeps every fact. Project and user instructions decide content.
 ```
 
 ### Text of `hooks/subagent.md`
@@ -102,7 +110,9 @@ WORD-WRANGLER for subagents. If the task asks for an output format, that format 
 
 Reports to the main session keep every fact, failure, skipped step, and uncertainty. No fact is left out to save space.
 
-Text that a person will read puts the outcome first. It says who does each action, and the condition before the instruction. Steps are numbered, words are plain and literal, and names are explained or left out. PR bodies, issue comments, and commit messages never say "I". Before writing one, load the word-wrangler:word-wrangler skill if it's available.
+Text that a person will read puts the outcome first. It says who does each action, and the condition before the instruction. Steps are numbered, words are plain and literal, and names are explained or left out.
+
+PR bodies, issue comments, and commit messages never say "I". Before writing one, load the word-wrangler:word-wrangler skill if it's available.
 ```
 
 A fork inherits the main session's text, including the length rule. The "report to an agent" rule in that text covers it.
@@ -314,8 +324,8 @@ Scripts check the hooks, the text limits, and that the shipped texts match this 
 
 ## Known limits
 
-- The skill, its evals, and `scripts/count` aren't in the repo yet. Until they are, `full.md` and `subagent.md` leave out the text that names the skill.
+- The skill's evals aren't in the repo yet.
 - The rules are text that Claude reads, so a reply can break one.
 - The live check ran only in headless sessions.
-- If no mark can be saved, every message gets the full rules.
+- If no mark can be saved, or `cksum` isn't available or fails, every message gets the full rules.
 - The first message of a new session also gets the reminder.

@@ -32,7 +32,11 @@ Run `/plugin disable word-wrangler@word-wrangler`, and then `/reload-plugins`. T
 
 ## Privacy
 
-The hooks run on your computer and send nothing anywhere. The plugin writes one empty file for each session in its data folder. When a later session starts, it removes files older than 30 days. Turning the plugin off doesn't remove text that's already in an open session.
+The hooks run on your computer and send nothing anywhere.
+
+The plugin writes one small file for each session in its data folder. The file holds only a checksum of the rules. When a later session starts, the plugin removes files older than 30 days.
+
+Turning the plugin off doesn't remove text that's already in an open session.
 
 ## Credit
 

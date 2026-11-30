@@ -2,4 +2,6 @@ WORD-WRANGLER for subagents. If the task asks for an output format, that format 
 
 Reports to the main session keep every fact, failure, skipped step, and uncertainty. No fact is left out to save space.
 
-Text that a person will read puts the outcome first. It says who does each action, and the condition before the instruction. Steps are numbered, words are plain and literal, and names are explained or left out. PR bodies, issue comments, and commit messages never say "I".
+Text that a person will read puts the outcome first. It says who does each action, and the condition before the instruction. Steps are numbered, words are plain and literal, and names are explained or left out.
+
+PR bodies, issue comments, and commit messages never say "I". Before writing one, load the word-wrangler:word-wrangler skill if it's available.

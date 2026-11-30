@@ -42,10 +42,16 @@ load() { text=$(cat "$root/hooks/$1.md") && [ -n "$text" ]; }
 
 setmark() {
   [ -n "$mark" ] || return 0
-  { mkdir -p "$data/sessions" && : > "$mark"; } || true
+  [ -n "$sum" ] || return 0
+  { mkdir -p "$data/sessions" && printf '%s\n' "$sum" > "$mark"; } || true
 }
 
-if [ "$mode" = prompt ] && [ -n "$mark" ] && [ -e "$mark" ]; then
+# The mark holds the checksum of the full.md that the session has. Without a checksum, nothing is compared or saved.
+sum=
+if [ "$mode" != subagent ] && [ -n "$mark" ]; then
+  sum=$(cksum < "$root/hooks/full.md") || sum=
+fi
+if [ "$mode" = prompt ] && [ -n "$sum" ] && [ -f "$mark" ] && [ "$(cat "$mark")" = "$sum" ]; then
   file=reminder
 fi
 

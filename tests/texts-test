@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 bad=0
 ok() { if ! eval "$2" >/dev/null 2>&1; then echo "FAIL $1"; bad=1; fi; }
 
-ok "plugin name and version"   '[ "$(jq -r .name .claude-plugin/plugin.json)" = word-wrangler ] && [ "$(jq -r .version .claude-plugin/plugin.json)" = 0.1.0 ]'
+ok "plugin name and version"   '[ "$(jq -r .name .claude-plugin/plugin.json)" = word-wrangler ] && [ "$(jq -r .version .claude-plugin/plugin.json)" = 0.2.0 ]'
 ok "marketplace lists the plugin at ./" '[ "$(jq -r ".plugins[0].name + \" \" + .plugins[0].source" .claude-plugin/marketplace.json)" = "word-wrangler ./" ]'
 ok "MIT license"               'head -1 LICENSE | grep -q "MIT License"'
 ok "README credits Google and denies involvement" 'grep -q "CC BY 4.0" README.md && grep -qi "not affiliated with Google" README.md'
@@ -17,6 +17,7 @@ for f in full reminder subagent; do
   ok "$f has no semicolon"          '[ -s hooks/'$f'.md ] && ! grep -q ";" hooks/'$f'.md'
   ok "$f matches the spec"          'python3 tests/lib/spec_block.py '$f' | diff -q - hooks/'$f'.md'
   ok "$f has no sentence of 26 words or more" '[ "$(python3 tests/lib/longest.py hooks/'$f'.md)" -lt 26 ]'
+  ok "$f has no long sentence or paragraph" 'out=$(scripts/count --json hooks/'$f'.md) && [ "$(jq -r "[.breaks[].kind | select(. == \"long-sentence\" or . == \"long-paragraph\")] | length" <<<"$out")" = 0 ]'
 done
 ok "full puts never-cut before shape" '[ "$(grep -n "^Never cut" hooks/full.md | cut -d: -f1)" -lt "$(grep -n "^Shape" hooks/full.md | cut -d: -f1)" ]'
 exit "$bad"
