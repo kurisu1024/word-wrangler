@@ -36,16 +36,24 @@ if [ -n "$sid" ] && [ -n "$data" ]; then
 else
   mark=
 fi
+# Anything but a regular file at that path is no mark. Reading or writing a FIFO would block.
+[ ! -e "$mark" ] || [ -f "$mark" ] || mark=
 
 # A text is usable when it can be read and is not empty.
 load() { text=$(cat "$root/hooks/$1.md") && [ -n "$text" ]; }
 
 setmark() {
   [ -n "$mark" ] || return 0
-  { mkdir -p "$data/sessions" && : > "$mark"; } || true
+  [ -n "$sum" ] || return 0
+  { mkdir -p "$data/sessions" && printf '%s\n' "$sum" >| "$mark"; } || true
 }
 
-if [ "$mode" = prompt ] && [ -n "$mark" ] && [ -e "$mark" ]; then
+# The mark holds the checksum of the full.md that the session has. Without a checksum, nothing is compared or saved.
+sum=
+if [ "$mode" != subagent ] && [ -n "$mark" ]; then
+  sum=$(cksum < "$root/hooks/full.md") || sum=
+fi
+if [ "$mode" = prompt ] && [ -n "$sum" ] && [ -f "$mark" ] && [ "$(cat "$mark")" = "$sum" ]; then
   file=reminder
 fi
 

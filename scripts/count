@@ -1,0 +1,393 @@
+#!/usr/bin/env python3
+"""Count what a script can count in a Markdown reply.
+
+Usage: count [--report] [--json] <file or ->
+       count -h | --help
+
+Prints one line per break: <line>: <kind>: <detail>. With --json, prints
+{"words": int, "breaks": [{"line", "kind", "detail"}], "per100": float}.
+Exits 0 when it ran, whatever it found, and 2 when the input can't be read.
+
+Kinds: long-sentence (26 words or more), long-paragraph (4 sentences or
+more), semicolon, exclamation, word (a hit from the word list),
+one-item-list, and with --report, too-long (more than 120 words).
+
+Not counted as prose: fenced and indented code, inline code, block quotes,
+URLs, table rows, headings, and HTML comments. Inline quotes count, because a
+script can't tell them from prose. Word list: $WORD_LIST, or
+skills/word-wrangler/word-list.md beside this script's folder. Python 3.9,
+standard library only.
+"""
+import bisect
+import json
+import os
+import re
+import sys
+
+LONG_SENTENCE = 26   # words in one sentence
+LONG_PARAGRAPH = 4   # sentences in one paragraph
+TOO_LONG = 120       # words in a reply: more than this is a break, with --report
+
+FENCE = re.compile(r"^\s*(?:(`{3,})[^`]*|(~{3,}).*)$")
+HEADING = re.compile(r"#{1,6}(\s|$)")
+RULE = re.compile(r"([-*_])(\s*\1){2,}$")
+ITEM = re.compile(r"^(\s*)(?:[-*+]|\d{1,9}[.)])(?:\s+|$)")
+SENTENCE_END = re.compile(r"(?<![.?!])[.?!]+[\"'\u201d)\]]*(?=\s|$)")
+ABBREVIATION = re.compile(r"(?<![\w.])(?:(?i:e\.g|i\.e|a\.m|p\.m|vs)|Mr|Mrs|Ms|Dr|U\.S)\.$")
+CLOSERS = "\"'\u201d)]"   # what can follow the mark that ends a sentence
+CODE_OR_COMMENT = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)|<!--")
+
+
+def read_input(path):
+    if path == "-":
+        if sys.stdin is None:
+            raise OSError("standard input is closed")
+        data = sys.stdin.buffer.read()
+    else:
+        with open(path, "rb") as handle:
+            data = handle.read()
+    return data.decode("utf-8", errors="replace").lstrip("\ufeff").replace("\r\n", "\n")
+
+
+# --- the word list ---------------------------------------------------------
+
+def default_list_path():
+    here = os.path.dirname(os.path.realpath(__file__))
+    return os.path.join(here, "..", "skills", "word-wrangler", "word-list.md")
+
+
+def split_row(line):
+    inner = line.strip()[1:]
+    if inner.endswith("|") and not inner.endswith("\\|"):
+        inner = inner[:-1]
+    return [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", inner)]
+
+
+def load_terms(path):
+    """Return ([(pattern, term, write)], None), or ([], reason) if unusable."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            lines = handle.read().split("\n")
+    except OSError:
+        return [], "no word list at %s, so word checks are skipped" % path
+    except UnicodeDecodeError:
+        return [], "the word list at %s isn't UTF-8, so word checks are skipped" % path
+    columns = None
+    terms = []
+    for line in lines:
+        if not line.strip().startswith("|"):
+            continue
+        cells = split_row(line)
+        names = [c.lower() for c in cells]
+        if columns is None:
+            if "avoid" in names and "write" in names and "counted" in names:
+                columns = {n: names.index(n) for n in ("avoid", "write", "counted")}
+            continue
+        if all(re.fullmatch(r":?-+:?", c) for c in cells if c):
+            continue
+        if len(cells) <= max(columns.values()):
+            continue
+        if cells[columns["counted"]].lower() != "yes":
+            continue
+        avoid = re.sub(r"\([^)]*\)", "", cells[columns["avoid"]].replace("`", "").replace("*", ""))
+        for term in avoid.split(","):
+            words = term.replace("’", "'").split()
+            if not words:
+                continue
+            body = r"\s+".join(re.escape(w) for w in words)
+            pattern = re.compile(r"(?<![\w-])" + body + r"(?![\w-])", re.I)
+            terms.append((pattern, " ".join(words), cells[columns["write"]]))
+    if columns is None:
+        return [], "no table with Avoid, Write, and Counted columns in %s, so word checks are skipped" % path
+    return terms, None
+
+
+# --- reading the Markdown --------------------------------------------------
+
+def fence_of(match):
+    marks = match.group(1) or match.group(2)
+    return marks[0], len(marks)
+
+
+def hide_comments(line, inside, closes_later):
+    """Take the HTML comments out of one line. Return (line, still inside a comment).
+
+    A mark in inline code starts no comment, and neither does one that never ends.
+    """
+    kept = ""
+    pos = 0
+    start = 0
+    while True:
+        if inside:
+            end = line.find("-->", start)
+            if end < 0:
+                return kept, True
+            pos = end + 3
+            if not kept or kept[-1] == " ":
+                pos += len(line[pos:]) - len(line[pos:].lstrip(" "))
+            inside = False
+        found = next((m for m in CODE_OR_COMMENT.finditer(line, pos) if not m.group(1)), None)
+        if not found or not (closes_later or "-->" in line[found.start() + 2:]):
+            return kept + line[pos:], False
+        kept += line[pos:found.start()]
+        start = found.start() + 2
+        inside = True
+
+
+def blocks_of(lines):
+    """Split lines into blocks: ("para" | "item", indent, [(line number, text)]).
+
+    Blocks that aren't prose come out as ("sep",): a fence, block quote, table,
+    heading, rule, or indented code. ("end",) marks the end of a list. A line
+    belongs to the open list item unless it is a new item, or it starts a
+    block after a blank line at a smaller indent than the item's content.
+    """
+    blocks = []
+    cur = None        # the open paragraph or item text
+    fence = None      # (character, length) while inside a fence
+    cols = []         # content column of each open list item
+    in_list = False   # an item was seen, and the list hasn't ended
+    comment = False   # inside an HTML comment
+    last_close = max((n for n, l in enumerate(lines, 1) if "-->" in l), default=0)
+    blank_before = True
+    quote = False     # the previous line was in a block quote
+
+    def close():
+        nonlocal cur
+        if cur:
+            blocks.append(cur)
+            cur = None
+
+    for n, raw in enumerate(lines, 1):
+        line = raw.expandtabs(4)
+        s = line.strip()
+        if fence:
+            if s and set(s) == {fence[0]} and len(s) >= fence[1]:
+                fence = None
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        rel = indent - (cols[-1] if cols else 0)
+        code = bool(s) and not comment and blank_before and rel >= 4
+        if not code and (comment or ("<!--" in line and s[0] != ">")):
+            was_comment = comment
+            line, comment = hide_comments(line, comment, n < last_close)
+            s = line.strip()
+            if was_comment and not s:
+                continue
+        if not s:
+            close()
+            quote = False
+            blank_before = True
+            continue
+        rule = RULE.match(s)
+        item = None if rule else ITEM.match(line)
+        heading = HEADING.match(s)
+        fenced = FENCE.match(line)
+        starts = bool(fenced or item or rule or heading or s[0] in ">|")
+        was_blank, blank_before = blank_before, False
+        if code:
+            blocks.append(("sep",))
+            continue
+        if not starts and (cur or quote):
+            if cur:
+                cur[2].append((n, line))
+            continue
+        close()
+        quote = False
+        if heading:
+            del cols[:]
+        if item or was_blank:
+            while cols and indent < cols[-1]:
+                cols.pop()
+        if in_list and not cols and not item and not fenced:
+            blocks.append(("end",))
+            in_list = False
+        if fenced:
+            blocks.append(("sep",))
+            fence = fence_of(fenced)
+        elif item:
+            cols.append(item.end())
+            in_list = True
+            text = line[item.end():]
+            opener = FENCE.match(text)
+            if opener:
+                fence = fence_of(opener)
+            quote = text.lstrip().startswith(">")
+            cur = ("item", indent, [(n, "" if opener or quote else text)])
+            if opener or quote:
+                close()
+        elif starts:
+            blocks.append(("sep",))
+            quote = s[0] == ">"
+        else:
+            cur = ("para", indent, [(n, line)])
+    close()
+    return blocks
+
+
+def blank(text, pattern, flags=0, fill=" "):
+    return re.sub(pattern, lambda m: re.sub(r"[^\n]", fill, m.group(0)), text, flags=flags)
+
+
+def clean(text):
+    """Blank out what isn't prose. Same length and same line breaks as the input.
+
+    Inline code and URLs become NUL characters: no letter or digit, so they add
+    no word, but they still end a word, so a term can't match across them.
+    """
+    text = text.replace("\u2019", "'")
+    text = blank(text, r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)", re.S, "\0")
+    text = blank(text, r"!\[[^\]]*\]\([^)]*\)")
+    text = re.sub(
+        r"\[([^\]]*)\](\([^)]*\))",
+        lambda m: " " + m.group(1) + " " * (len(m.group(0)) - len(m.group(1)) - 1),
+        text,
+    )
+    text = blank(text, r"<(?:https?://|mailto:)[^>]*>", fill="\0")
+    text = blank(text, r"(?:https?://|www\.)[^\s<>]*[^\s<>.,;:!?)\]'\"]", fill="\0")
+    text = blank(text, r"</?[A-Za-z][^>\n]*>")
+    text = blank(text, r"&#?\w+;")
+    text = blank(text, r"\*+")
+    text = blank(text, r"(?<!\w)_+|_+(?!\w)")
+    return text
+
+
+def sentences(text):
+    """Return (start, end, words) for each sentence that holds a word."""
+    spans = []
+    pos = 0
+    for m in SENTENCE_END.finditer(text):
+        if m.group(0).rstrip(CLOSERS) == "." and ABBREVIATION.search(text[max(0, m.start() - 5):m.start() + 1]):
+            continue
+        spans.append((pos, m.end()))
+        pos = m.end()
+    spans.append((pos, len(text)))
+    result = []
+    for start, end in spans:
+        words = [t for t in re.finditer(r"\S+", text[start:end]) if any(c.isalnum() for c in t.group(0))]
+        if words:
+            result.append((start + words[0].start(), end, len(words)))
+    return result
+
+
+def list_breaks(items):
+    """items: [(line, indent)] for one run of list items. Yield the line of each only child."""
+    root = {"indent": -1, "kids": []}
+    stack = [root]
+    nodes = [root]
+    for line, indent in items:
+        while stack[-1]["indent"] >= indent:
+            stack.pop()
+        node = {"indent": indent, "line": line, "kids": []}
+        stack[-1]["kids"].append(node)
+        stack.append(node)
+        nodes.append(node)
+    return [n["kids"][0]["line"] for n in nodes if len(n["kids"]) == 1]
+
+
+# --- counting ---------------------------------------------------------------
+
+def count(text, terms, report):
+    breaks = []   # (line, offset, kind, detail)
+    words = 0
+    runs = []     # runs of consecutive list items
+    for block in blocks_of(text.split("\n")):
+        if block[0] == "end":
+            runs.append(None)
+            continue
+        if block[0] == "sep":
+            continue
+        kind, indent, rows = block
+        if kind == "item":
+            if not runs or runs[-1] is None:
+                runs.append([])
+            runs[-1].append((rows[0][0], indent))
+        raw = "\n".join(t for _, t in rows)
+        starts = []
+        offset = 0
+        for _, t in rows:
+            starts.append(offset)
+            offset += len(t) + 1
+
+        def line_of(pos):
+            return rows[bisect.bisect_right(starts, pos) - 1][0]
+
+        body = clean(raw)
+        found = sentences(body)
+        words += sum(w for _, _, w in found)
+        for start, _, w in found:
+            if w >= LONG_SENTENCE:
+                breaks.append((line_of(start), start, "long-sentence", "%d words" % w))
+        if kind == "para" and len(found) >= LONG_PARAGRAPH:
+            breaks.append((rows[0][0], 0, "long-paragraph", "%d sentences" % len(found)))
+        for mark, name in ((";", "semicolon"), ("!+", "exclamation")):
+            for m in re.finditer(mark, body):
+                before = body[:m.start()].split()[-3:]
+                detail = re.sub(r"\0+", "...", " ".join(before + [m.group(0)]).replace(" " + m.group(0), m.group(0)))
+                breaks.append((line_of(m.start()), m.start(), name, detail))
+        for pattern, term, write in terms:
+            for m in pattern.finditer(body):
+                breaks.append((line_of(m.start()), m.start(), "word", "%s -> %s" % (" ".join(m.group(0).split()), write)))
+    for run in runs:
+        if run:
+            for line in list_breaks(run):
+                breaks.append((line, 0, "one-item-list", "a list needs two items or more"))
+    if report and words > TOO_LONG:
+        breaks.append((1, 0, "too-long", "%d words, limit is %d" % (words, TOO_LONG)))
+    breaks.sort(key=lambda b: (b[0], b[1]))
+    return words, [{"line": b[0], "kind": b[2], "detail": b[3]} for b in breaks]
+
+
+def main(argv):
+    report = as_json = False
+    paths = []
+    for arg in argv:
+        if arg == "--report":
+            report = True
+        elif arg == "--json":
+            as_json = True
+        elif arg in ("-h", "--help"):
+            print(__doc__.strip())
+            return 0
+        elif arg == "-" or not arg.startswith("-"):
+            paths.append(arg)
+        else:
+            sys.stderr.write("count: unknown option %s\n" % arg)
+            return 2
+    if len(paths) != 1:
+        sys.stderr.write("usage: count [--report] [--json] <file or ->\n")
+        return 2
+    try:
+        text = read_input(paths[0])
+    except OSError as error:
+        sys.stderr.write("count: cannot read %s: %s\n" % (paths[0], error.strerror or error))
+        return 2
+    terms, problem = load_terms(os.environ.get("WORD_LIST") or default_list_path())
+    if problem:
+        sys.stderr.write("count: %s\n" % problem)
+    words, breaks = count(text, terms, report)
+    per100 = round(len(breaks) / words * 100, 2) if words else 0.0
+    if as_json:
+        print(json.dumps({"words": words, "breaks": breaks, "per100": per100}))
+    else:
+        for b in breaks:
+            print("%d: %s: %s" % (b["line"], b["kind"], b["detail"]))
+    return 0
+
+
+def run(argv):
+    """main, with output that any terminal can hold and no noise if nothing reads it."""
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w")
+    sys.stdout.reconfigure(errors="backslashreplace")
+    try:
+        status = main(argv)
+        sys.stdout.flush()
+    except BrokenPipeError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        status = 0
+    return status
+
+
+if __name__ == "__main__":
+    sys.exit(run(sys.argv[1:]))

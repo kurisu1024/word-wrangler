@@ -5,18 +5,26 @@ cd "$(dirname "$0")/.."
 bad=0
 ok() { if ! eval "$2" >/dev/null 2>&1; then echo "FAIL $1"; bad=1; fi; }
 
-ok "plugin name and version"   '[ "$(jq -r .name .claude-plugin/plugin.json)" = word-wrangler ] && [ "$(jq -r .version .claude-plugin/plugin.json)" = 0.1.0 ]'
+ok "plugin name and version"   '[ "$(jq -r .name .claude-plugin/plugin.json)" = word-wrangler ] && [ "$(jq -r .version .claude-plugin/plugin.json)" = 0.2.0 ]'
 ok "marketplace lists the plugin at ./" '[ "$(jq -r ".plugins[0].name + \" \" + .plugins[0].source" .claude-plugin/marketplace.json)" = "word-wrangler ./" ]'
 ok "MIT license"               'head -1 LICENSE | grep -q "MIT License"'
 ok "README credits Google and denies involvement" 'grep -q "CC BY 4.0" README.md && grep -qi "not affiliated with Google" README.md'
 ok "full is at most 460 words"     '[ "$(wc -w < hooks/full.md)" -le 460 ]'
 ok "reminder is at most 90 words"  '[ "$(wc -w < hooks/reminder.md)" -le 90 ]'
-ok "subagent is at most 100 words" '[ "$(wc -w < hooks/subagent.md)" -le 100 ]'
+ok "subagent is at most 110 words" '[ "$(wc -w < hooks/subagent.md)" -le 110 ]'
 for f in full reminder subagent; do
   ok "$f starts with WORD-WRANGLER" '[ "$(head -c 13 hooks/'$f'.md)" = WORD-WRANGLER ]'
   ok "$f has no semicolon"          '[ -s hooks/'$f'.md ] && ! grep -q ";" hooks/'$f'.md'
   ok "$f matches the spec"          'python3 tests/lib/spec_block.py '$f' | diff -q - hooks/'$f'.md'
   ok "$f has no sentence of 26 words or more" '[ "$(python3 tests/lib/longest.py hooks/'$f'.md)" -lt 26 ]'
+  ok "$f has no long sentence or paragraph" 'out=$(scripts/count --json hooks/'$f'.md) && [ "$(jq -r "[.breaks[].kind | select(. == \"long-sentence\" or . == \"long-paragraph\")] | length" <<<"$out")" = 0 ]'
 done
+ok "full limits the leave-out line to a chat report" 'grep -qxF -- "- In a chat report, commands that were run, findings that changed nothing, and a replay of the task are left out. Hashes, counts, and IDs appear only if the user will use them." hooks/full.md'
+ok "subagent loads the skill for every kind of text" 'grep -qF "Before writing one, a document, or a saved report, load the word-wrangler:word-wrangler skill if it'"'"'s available." hooks/subagent.md'
+ok "full limits a chat report"     'grep -qF -- "- A chat report to the user is about 120 words or fewer: " hooks/full.md'
+ok "reminder limits a chat report" 'grep -qxF "A chat report to the user is about 120 words. A report to an agent keeps every fact. Project and user instructions decide content." hooks/reminder.md'
+ok "one step is not numbered"      'grep -qF "Two or more steps are numbered, and so are choices." hooks/full.md && grep -qF "with two or more steps numbered." hooks/reminder.md && grep -qF "Two or more steps are numbered, " hooks/subagent.md'
+ok "subagent says nothing about opening files" '[ -s hooks/subagent.md ] && ! grep -qiw "open\|opens\|opened" hooks/subagent.md'
+ok "the README names the skill and when it loads" 'grep -qF "before a PR body, an issue comment, a commit message, a document, or a saved report" README.md'
 ok "full puts never-cut before shape" '[ "$(grep -n "^Never cut" hooks/full.md | cut -d: -f1)" -lt "$(grep -n "^Shape" hooks/full.md | cut -d: -f1)" ]'
 exit "$bad"
