@@ -5,11 +5,13 @@ $PLAIN_OUTPUT_HOOK name. B: the plugin in this repo. C: no style rules.
 """
 import contextlib
 import fcntl
+import functools
 import hashlib
 import json
 import os
 import pathlib
 import shlex
+import subprocess
 import tempfile
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
@@ -22,6 +24,7 @@ REFUSED_KEYS = ("disableAllHooks", "env", "permissions", "model", "effortLevel",
 REFUSED_FOLDERS = ("rules", "output-styles", "commands", "agents")
 RULES = "rules/plain-output.md"
 HOOK = "hooks/plain-output-reminder.sh"
+HASHED = {RULES: "rules_sha256", HOOK: "hook_sha256"}
 
 
 class Refused(Exception):
@@ -46,11 +49,47 @@ def inside(path, root):
         pathlib.Path(os.path.realpath(str(root))) in [real] + list(real.parents)
 
 
+def git(repo, *words, **variables):
+    """The output of a git command that reads."""
+    env = dict(os.environ, GIT_OPTIONAL_LOCKS="0", **variables)
+    try:
+        return subprocess.run(["git", "-C", str(repo)] + list(words), check=True, env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise Refused("git %s failed in %s: %s" % (" ".join(words), repo, error))
+
+
+@functools.lru_cache(maxsize=None)
+def worktrees(repo):
+    """Every checkout of the repo."""
+    lines = git(repo, "worktree", "list", "--porcelain").decode(errors="replace").splitlines()
+    return [repo] + [pathlib.Path(line[len("worktree "):]) for line in lines if line.startswith("worktree ")]
+
+
 def check_place(path, what):
-    if inside(path, REPO):
-        raise Refused("%s is in this repo, which is public: %s" % (what, path))
+    for tree in worktrees(REPO):
+        if inside(path, tree):
+            raise Refused("%s is in this repo, which is public: %s" % (what, path))
     if inside(path, pathlib.Path(os.path.expanduser("~/.claude"))):
         raise Refused("%s is in ~/.claude, which the evals never change: %s" % (what, path))
+
+
+def check_out_place(out):
+    check_place(out, "--out")
+    if inside(out, test_home()):
+        raise Refused("--out is the test home, or is in it: %s" % out)
+
+
+def temp_dir(out):
+    """Where the working folders go. The same folder is the program's TMPDIR."""
+    path = os.path.abspath(os.environ.get("TMPDIR") or "/tmp")
+    check_place(path, "TMPDIR")
+    for place, what in ((out, "--out"), (test_home(), "the test home")):
+        if inside(path, place):
+            raise Refused("TMPDIR is %s, or is in it: %s" % (what, path))
+    if not os.path.isdir(path):
+        raise Refused("TMPDIR isn't a folder: %s" % path)
+    return os.path.realpath(path)
 
 
 # --- reading -----------------------------------------------------------------
@@ -127,6 +166,14 @@ def read_source(variable):
         raise Refused("setup A needs %s, and its file can't be read: %s" % (variable, error))
 
 
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def settings_sha256(settings):
+    return sha256(json.dumps(settings, sort_keys=True).encode())
+
+
 class SetupFolder:
     """A checked settings folder. Nothing is written until write()."""
 
@@ -146,8 +193,20 @@ class SetupFolder:
             self.settings["hooks"] = {"UserPromptSubmit": [{"hooks": [command]}]}
 
     def hashes(self):
-        names = {RULES: "rules_sha256", HOOK: "hook_sha256"}
-        return {names[name]: hashlib.sha256(data).hexdigest() for name, data in self.copies.items()}
+        """What the manifest says about the folder, from what write() writes."""
+        found = {HASHED[name]: sha256(data) for name, data in self.copies.items()}
+        found["settings_sha256"] = settings_sha256(self.settings)
+        return found
+
+    def hashes_now(self):
+        """The same, from what's in the folder now. A file that's gone has None."""
+        found = dict.fromkeys(self.hashes())
+        with contextlib.suppress(OSError, ValueError):
+            found["settings_sha256"] = settings_sha256(json.loads((self.folder / "settings.json").read_text(encoding="utf-8")))
+        for name in self.copies:
+            with contextlib.suppress(OSError):
+                found[HASHED[name]] = sha256((self.folder / name).read_bytes())
+        return found
 
     def print_changes(self):
         for name in FIXED:
@@ -175,12 +234,17 @@ class SetupFolder:
         finally:
             os.close(handle)
 
+    def make_folder(self):
+        try:
+            self.folder.mkdir(mode=0o700, exist_ok=True)
+        except OSError as error:
+            raise Refused("the settings folder can't be made: %s" % error)
+
     def write(self):
         files = dict(self.copies)
         files["settings.json"] = (json.dumps(self.settings, indent=2) + "\n").encode()
         for name, data in files.items():
             path = self.folder / name
-            self.folder.mkdir(mode=0o700, exist_ok=True)
             path.parent.mkdir(mode=0o700, exist_ok=True)
             handle, part = tempfile.mkstemp(dir=str(path.parent), prefix=".part-")
             with os.fdopen(handle, "wb") as out:

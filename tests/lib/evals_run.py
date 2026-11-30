@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.dont_write_bytecode = True
@@ -77,7 +78,7 @@ class Claude:
     """The fake. It records each call, and looks in the working folder."""
 
     def __init__(self, reply=lambda n, call: answer()):
-        self.calls, self.reply = [], reply
+        self.calls, self.reply, self.totals, self.since = [], reply, {}, False
 
     def __call__(self, command, env, cwd, text):
         seen = sorted(str(p.relative_to(cwd)) for p in pathlib.Path(cwd).rglob("*") if p.is_file())
@@ -87,9 +88,25 @@ class Claude:
         with contextlib.suppress(ValueError):
             out = json.loads(stdout)
             if isinstance(out, dict):
-                out.setdefault("session_id", option(command, "--session-id") or option(command, "--resume") or "s-1")
+                session = option(command, "--session-id") or option(command, "--resume")
+                out.setdefault("session_id", session or "s-1")
+                if session and "modelUsage" in out:
+                    self.add_up(out, session)
                 stdout = json.dumps(out)
         return code, stdout, stderr
+
+    def add_up(self, out, session):
+        """Like the program: in a session, the cost and the models are totals since it began."""
+        cost, models = self.totals.get(session, (0, {}))
+        models = {name: dict(usage) for name, usage in models.items()}
+        for name in out["modelUsage"]:
+            models.setdefault(name, {"outputTokens": 0, "costUSD": 0, "contextWindow": 1000})["outputTokens"] += 9
+        if out.get("total_cost_usd") is not None:
+            cost = out["total_cost_usd"] = cost + out["total_cost_usd"]
+        if self.since:
+            out["model_usage_since_last_result"] = {n: {"outputTokens": 9} for n in out["modelUsage"]}
+        out["modelUsage"] = models
+        self.totals[session] = cost, models
 
 
 def at(number, reply):
@@ -107,7 +124,7 @@ class Case:
         self.rules, self.hook = self.base / "my rules.md", self.base / "my-hook.sh"
         self.rules.write_text("some rules\n")
         self.hook.write_text("#!/bin/sh\ncat\n")
-        self.version = "2.1.332 (Claude Code)"
+        self.version, self.version_envs, self.version_modes = "2.1.332 (Claude Code)", [], []
         self.env = {"WORD_WRANGLER_TEST_HOME": str(self.home), "PLAIN_OUTPUT_RULES": str(self.rules),
                     "PLAIN_OUTPUT_HOOK": str(self.hook), "PATH": "/usr/bin:/bin", "HOME": str(self.base),
                     "USER": "someone", "TMPDIR": tempfile.gettempdir(), "LANG": "C", "LC_ALL": "en_US.UTF-8",
@@ -129,13 +146,18 @@ class Case:
         os.environ.update(self.leaks)
         try:
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                status = runner.main(["--setup", setup, "--out", str(self.out)] + list(more), claude,
-                                     lambda env: self.version)
+                status = runner.main(["--setup", setup, "--out", str(self.out)] + list(more), claude, self.cli_version)
         finally:
             os.environ.clear()
             os.environ.update(before)
         self.text = out.getvalue() + err.getvalue()
         return status
+
+    def cli_version(self, env):
+        self.version_envs.append(env)
+        folder = pathlib.Path(env["CLAUDE_CONFIG_DIR"])
+        self.version_modes.append(stat.S_IMODE(folder.stat().st_mode) if folder.exists() else None)
+        return self.version
 
     def saved(self, setup, name):
         return json.loads((self.out / setup / (name + ".json")).read_text())
@@ -379,6 +401,12 @@ def resuming():
     after = signal.signal(signal.SIGTERM, before)
     ok("a request to end the run exits 130 and keeps what it has", status == 130 and len(one.names("C")) == 3)
     ok("the earlier handler is back after the run", after is not signal.SIG_DFL and after.__name__ == "<lambda>")
+    ending(signal.SIGHUP, "SIGHUP")
+    before = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    one = Case()
+    status = one.run("C", Claude(lambda n, c: (os.kill(os.getpid(), signal.SIGHUP), answer())[1] if n == 4 else answer()))
+    signal.signal(signal.SIGHUP, before)
+    ok("a SIGHUP that's ignored, as with nohup, stays ignored", status == 0)
     one, claude = Case(), Claude()
 
     def other(n, call):
@@ -406,6 +434,124 @@ def resuming():
            one.run("C", claude) == 2 and not claude.calls and "yes-no-1.json" in one.text)
 
 
+def ending(number, name):
+    one = Case()
+
+    def end(n, call):
+        if n == 4:
+            os.kill(os.getpid(), number)
+            time.sleep(1)
+        return answer()
+
+    before = signal.signal(number, lambda *a: None)
+    claude = Claude(end)
+    status = one.run("C", claude)
+    after = signal.signal(number, before)
+    ok("%s ends the run with 130, and keeps what it has" % name, status == 130 and len(one.names("C")) == 3)
+    ok("%s leaves no working folder" % name, not os.path.exists(claude.calls[3]["cwd"]))
+    ok("%s: the earlier handler is back after the run" % name, callable(after) and after.__name__ == "<lambda>")
+
+
+@case
+def versions():
+    """What the manifest has is checked before each call and before each result."""
+    one = Case()
+    one.run("B", Claude())
+    ok("the version is read before each of the calls and the results, and at the start", len(one.version_envs) == 39 + 25 + 1)
+    ok("the version is read with the same environment as a call", all(e == wanted_env(one, "B") for e in one.version_envs))
+    ok("the settings folder is there before the version is read, and only for its owner", set(one.version_modes) == {0o700})
+    state = runner.plugin_state
+
+    def new_version(one):
+        one.version = "2.1.333 (Claude Code)"
+
+    def new_state(one):
+        runner.plugin_state = lambda repo: dict(state(repo), plugin_changes="1" * 64)
+
+    def new_settings(one):
+        path = one.folder("A") / "settings.json"
+        path.write_text(json.dumps(dict(json.loads(path.read_text()), language="x")))
+
+    def new_rules(one):
+        (one.folder("A") / "rules" / "plain-output.md").write_text("other\n")
+
+    def new_hook(one):
+        (one.folder("A") / "hooks" / "plain-output-reminder.sh").write_text("other\n")
+
+    def no_settings(one):
+        (one.folder("A") / "settings.json").unlink()
+
+    for change in (new_version, new_state, new_settings, new_rules, new_hook, no_settings):
+        one = Case()
+        claude = Claude(lambda n, c: (change(one) if n == 10 else None, answer())[1])
+        status = one.run("A", claude)
+        runner.plugin_state = state
+        ok("a change during a call stops the run, with no result for that call: " + change.__name__,
+           status == 3 and len(claude.calls) == 10 and len(one.names("A")) == 9 and len(one.log("A")) == 10)
+        one = Case()
+        claude = Claude(lambda n, c: (change(one) if n == 30 else None, answer())[1])
+        status = one.run("A", claude)
+        runner.plugin_state = state
+        ok("a change in the long session stops it before the next message: " + change.__name__,
+           status == 3 and len(claude.calls) == 30 and "long.json" not in one.names("A"))
+    one, claude, save = Case(), Claude(), runner.save
+
+    def late(path, result):
+        save(path, result)
+        if len(one.names("C")) == 4:
+            new_version(one)
+
+    runner.save = late
+    status = one.run("C", claude)
+    runner.save = save
+    ok("a change between two calls stops the run before the next one", status == 3 and len(claude.calls) == 4 and len(one.names("C")) == 4)
+    ok("the message names what changed", "cli_version" in one.text)
+    one = Case()
+    one.run("B", Claude())
+    new_version(one)
+    ok("a finished setup is checked too", one.run("B", never) == 2 and "cli_version" in one.text)
+    for key in ("cli_version", "model", "effort", "evals_sha256", "plugin_commit", "plugin_changes"):
+        one, claude = Case(), Claude()
+        one.run("A", Claude())
+        path = one.out / "A-manifest.json"
+        path.write_text(json.dumps(dict(json.loads(path.read_text()), **{key: "another"})))
+        ok("B doesn't start beside an A with another %s" % key, one.run("B", claude) == 2 and not claude.calls
+           and key in one.text and not (one.out / "B-manifest.json").exists())
+    one = Case()
+    ok("the three setups can share --out", [one.run(s, Claude()) for s in "ABC"] == [0, 0, 0])
+    one, seen = Case(), []
+    run, runner.claude_call.subprocess = runner.claude_call.subprocess, types.SimpleNamespace(
+        run=lambda command, **k: (seen.append((command, k)), types.SimpleNamespace(returncode=0, stdout=b"9.9\n"))[1],
+        PIPE=subprocess.PIPE, DEVNULL=subprocess.DEVNULL, TimeoutExpired=subprocess.TimeoutExpired)
+    version = runner.claude_call.cli_version({"ONLY": "this"})
+    runner.claude_call.subprocess = run
+    ok("claude --version gets the given environment", version == "9.9" and seen[0][0] == ["claude", "--version"]
+       and seen[0][1]["env"] == {"ONLY": "this"})
+
+
+@case
+def no_calls_file():
+    one, claude = Case(), Claude()
+    one.run("C", at(range(10, 40), answer(is_error=True, api_error_status=429)))
+    (one.out / "C-calls.jsonl").unlink()
+    ok("results with no list of calls stop the run", one.run("C", claude) == 2 and not claude.calls and "calls.jsonl" in one.text)
+
+
+@case
+def names():
+    """Nothing that A or C can see in a path names the plugin."""
+    for setup in "AC":
+        one, claude = Case(), Claude()
+        one.run(setup, claude)
+        made = [str(p.relative_to(one.base)) for p in one.base.rglob("*")]
+        made += [os.path.basename(c["cwd"]) for c in claude.calls] + [f for c in claude.calls for f in c["files"]]
+        ok("%s: no file or folder that the runner makes names the plugin" % setup, not [m for m in made if "wrangler" in m.lower()])
+        sent = [str(v) for c in claude.calls for v in c["command"] + list(c["env"].values()) + [c["text"]]]
+        ok("%s: no command, variable, or prompt names the plugin" % setup, not [v for v in sent if "wrangler" in v.lower()])
+        kept = [p.read_text() for p in one.folder(setup).rglob("*") if p.is_file()]
+        ok("%s: nothing in the settings folder names the plugin" % setup, kept and not [t for t in kept if "wrangler" in t.lower()])
+
+
 @case
 def manifest():
     one = Case()
@@ -421,6 +567,8 @@ def manifest():
                        ("rules_sha256", sha(one.rules)), ("hook_sha256", sha(one.hook))):
         ok("the manifest has the %s" % key, got.get(key) == value)
     ok("the manifest says whether the plugin has changes", "plugin_changes" in got)
+    text = json.dumps(one.settings("A"), sort_keys=True).encode()
+    ok("the manifest has a hash of the settings", got.get("settings_sha256") == hashlib.sha256(text).hexdigest())
     ok("the manifest has no path and no text of the rules", str(one.base) not in json.dumps(got) and "some rules" not in json.dumps(got))
     one.run("B", Claude())
     ok("only A has the hashes of the rules", "rules_sha256" not in json.loads((one.out / "B-manifest.json").read_text()))
@@ -445,9 +593,17 @@ def manifest():
     resumed("other rules", lambda: one.rules.write_text("other rules\n"))
     resumed("another hook", lambda: one.hook.write_text("#!/bin/sh\nexit 0\n"))
     resumed("another CLI version", lambda: setattr(one, "version", "2.1.333 (Claude Code)"))
+    def drop(key):
+        path = one.out / "A-manifest.json"
+        path.write_text(json.dumps({k: v for k, v in json.loads(path.read_text()).items() if k != key}))
+
+    for key in got:
+        resumed("a manifest with no %s" % key, lambda: drop(key))
+    resumed("another key in the manifest", lambda: edit(more="x"))
     resumed("another commit", lambda: edit(plugin_commit="0" * 40))
     resumed("other changes", lambda: edit(plugin_changes="0" * 64))
     resumed("other prompts", lambda: edit(evals_sha256="0" * 64))
+    resumed("other settings", lambda: edit(settings_sha256="0" * 64))
     resumed("a manifest that can't be read", lambda: (one.out / "A-manifest.json").write_text("{oops"))
     ok("B and C resume with other rules", (one.rules.write_text("x"), (one.out / "B" / "steps-1.json").unlink(),
                                           one.run("B", Claude()))[2] == 0)
@@ -456,6 +612,10 @@ def manifest():
     write(one.out / "C-calls.jsonl", "")
     ok("results with no manifest stop the run", one.run("C", claude) == 2 and not claude.calls and "manifest" in one.text)
 
+    plugin_states()
+
+
+def plugin_states():
     repo = pathlib.Path(BASE) / "some repo"
     repo.mkdir()
 
@@ -467,15 +627,40 @@ def manifest():
     (repo / "a").write_text("1\n")
     git("add", "a")
     git("commit", "-qm", "a")
-    states = [runner.plugin_state(repo)]
+    plugin_state = REAL_STATE
+    states = [plugin_state(repo)]
     for name, text in (("a", "2\n"), ("a", "3\n"), ("b", "1\n"), ("b", "2\n")):
         (repo / name).write_text(text)
-        states.append(runner.plugin_state(repo))
+        states.append(plugin_state(repo))
     ok("a clean plugin has no changes", states[0]["plugin_changes"] is None and len(states[0]["plugin_commit"]) == 40)
     ok("each change to a file, and a new file, is another state", len({s["plugin_changes"] for s in states}) == 5)
     git("add", ".")
     git("commit", "-qm", "b")
-    ok("a commit is another state", runner.plugin_state(repo)["plugin_commit"] != states[0]["plugin_commit"])
+    ok("a commit is another state", plugin_state(repo)["plugin_commit"] != states[0]["plugin_commit"])
+    (pathlib.Path(BASE) / "a folder").mkdir()
+    links = []
+    for target in ("a folder", "gone", "other"):
+        (repo / "link").symlink_to(pathlib.Path(BASE) / target)
+        links.append(plugin_state(repo)["plugin_changes"])
+        (repo / "link").unlink()
+    ok("a new link is a change, by where it points", len(set(links)) == 3 and None not in links)
+    index = repo / ".git" / "index"
+    os.utime(str(repo / "a"), (1, 1))
+    before = index.read_bytes()
+    plugin_state(repo)
+    ok("reading the state doesn't write to the git index", index.read_bytes() == before)
+    (repo / "secret").write_text("x")
+    (repo / "secret").chmod(0)
+    for name in ("a file that can't be read", "another repo in the repo"):
+        try:
+            plugin_state(repo)
+            refused = False
+        except runner.Refused:
+            refused = True
+        ok("%s is refused, with no traceback" % name, refused)
+        (repo / "secret").unlink() if (repo / "secret").exists() else None
+        (repo / "nested").mkdir(exist_ok=True)
+        subprocess.run(["git", "init", "-q", str(repo / "nested")], check=True)
 
 
 # --- failures -----------------------------------------------------------------
@@ -521,7 +706,24 @@ def stops():
             ("not signed in", answer("Not logged in · Please run /login", code=1, is_error=True)),
             ("not signed in, on stderr", (1, "", "Not logged in. Please run /login")),
             ("a bad key", answer("Invalid API key", is_error=True)),
-            ("a usage limit", answer("You've hit your session limit", is_error=True))):
+            ("a usage limit", answer("You've hit your session limit", is_error=True)),
+            ("low credit", answer("Credit balance is too low", is_error=True)),
+            ("no extra usage", answer("You're out of extra usage", is_error=True)),
+            ("no usage credits", answer("You're out of usage credits", is_error=True)),
+            ("no usage in the org", answer("Your org is out of usage", is_error=True)),
+            ("another limit", answer("You've reached your weekly limit", is_error=True)),
+            ("an old token", answer("OAuth token has expired", is_error=True)),
+            ("a revoked token", answer("OAuth token revoked", is_error=True)),
+            ("a connection error", answer("API Error: Connection error.", is_error=True)),
+            ("no connection", answer("Unable to connect. Is the computer able to access the url?", is_error=True)),
+            ("a refused connection, on stderr", (1, "", "connect ECONNREFUSED 1.2.3.4:443")),
+            ("a reset connection", answer("read ECONNRESET", is_error=True)),
+            ("no name server", answer("getaddrinfo ENOTFOUND host", is_error=True)),
+            ("a slow name server", answer("getaddrinfo EAI_AGAIN host", is_error=True)),
+            ("a slow connection", answer("connect ETIMEDOUT", is_error=True)),
+            ("a failed fetch", answer("TypeError: fetch failed", is_error=True)),
+            ("a hang-up", answer("socket hang up", is_error=True)),
+            ("an API time limit", answer("Request timed out.", is_error=True))):
         one, claude = Case(), at(range(5, 40), reply)
         status = one.run("C", claude)
         ok("an account error stops the run with no result file: " + name,
@@ -562,6 +764,45 @@ def long_session():
         ok("a failed long session has no final reply to grade: " + name, saved["reply"] == "" and saved["words"] == 0)
     one = Case()
     ok("a short run can have any session", one.run("C", at(2, answer(session_id="anything"))) == 0)
+
+
+@case
+def totals():
+    for since in (False, True):
+        for other in (None, [10], range(2, 16)):
+            one, claude = Case(), None
+
+            def reply(n, call):
+                wrong = other and n - 24 in other
+                return answer(total_cost_usd=0.25 * n, modelUsage={"claude-sonnet-5-5" if wrong else MODEL: {}})
+
+            claude = Claude(reply)
+            claude.since = since
+            status = one.run("C", claude, "--max-cost", "1000")
+            saved, costs = one.saved("C", "long"), [c["cost_usd"] for c in one.log("C")]
+            sent = len(claude.calls)
+            ok("each call's own cost is saved, and not the session's total", all(
+                abs(c - 0.25 * n) < 1e-9 for n, c in enumerate(costs, 1)) and len(costs) == sent)
+            ok("the total is the sum of the calls", "%.2f dollars" % sum(0.25 * n for n in range(1, sent + 1)) in one.text)
+            ok("the long result's replies have their own costs", [r["cost_usd"] for r in saved["replies"]] == costs[24:])
+            if other:
+                ok("another model in the middle of the long session fails it (since: %s)" % since,
+                   status == 1 and saved["status"] == "failed" and sent == 24 + min(other) and MODEL in " ".join(saved["why"])
+                   and saved["replies"][-1]["models_used"] == ["claude-sonnet-5-5"])
+            else:
+                ok("a long session from one model is ok (since: %s)" % since, status == 0 and sent == 39)
+    read = runner.claude_call.read_answer
+    first = read(*answer(total_cost_usd=3.0, modelUsage={MODEL: {"costUSD": 3.0}}))
+    again = read(*answer(total_cost_usd=1.0, modelUsage={MODEL: {"costUSD": 1.0}}), before=first)
+    ok("a session whose totals started again has the new total as its cost", again["cost_usd"] == 1.0 and again["status"] == "ok")
+    later = read(*answer(total_cost_usd=3.5, modelUsage={MODEL: {"costUSD": 3.0}, "x": {"costUSD": 0.5}}), before=first)
+    ok("only the models whose usage went up are the call's own", later["models_used"] == ["x"] and later["cost_usd"] == 0.5)
+    own = read(*answer(total_cost_usd=9.0, modelUsage={"x": {}}, model_usage_since_last_result={MODEL: {"costUSD": 0.25}}), before=first)
+    ok("the usage since the last result is believed first", own["status"] == "ok" and own["cost_usd"] == 0.25)
+    none = read(*answer(total_cost_usd=None, modelUsage={}), before=first)
+    ok("a call with no total has no cost", none["cost_usd"] is None and none["status"] == "failed")
+    one, claude = Case(), Claude(lambda n, c: answer(total_cost_usd=0.15 if n <= 24 else 0.5))
+    ok("a long session isn't stopped by costs that were counted before", one.run("C", claude) == 0 and "11.10" in one.text)
 
 
 @case
@@ -765,7 +1006,22 @@ def refuses_places():
         before = git_status()
         refuses("a test home in " + name, "A", home_at(lambda one: place), "repo")
         refuses("--out in " + name, "C", lambda one: setattr(one, "out", place), "repo")
+        refuses("TMPDIR in " + name, "C", lambda one: one.env.update(TMPDIR=str(place)), "repo")
         ok("nothing is made in the repo: " + name, git_status() == before and not (ROOT / "no-such").exists())
+    other, tree = pathlib.Path(BASE) / "main checkout", pathlib.Path(BASE) / "another tree"
+    other.mkdir()
+    for words in (["init", "-q"], ["-c", "user.name=x", "-c", "user.email=x", "commit", "-q", "--allow-empty", "-m", "x"],
+                  ["worktree", "add", "-q", "--detach", str(tree)]):
+        subprocess.run(["git", "-C", str(other)] + words, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    repo, runner.setup_folder.REPO = runner.setup_folder.REPO, tree
+    for place in (other, other / "results", tree / "results"):
+        refuses("--out in a worktree of the repo", "C", lambda one: setattr(one, "out", place), "repo")
+        refuses("a test home in a worktree of the repo", "C", home_at(lambda one: place), "repo")
+        refuses("TMPDIR in a worktree of the repo", "C", lambda one: one.env.update(TMPDIR=str(place)), "repo")
+    ok("nothing is made in the worktrees", [p.name for p in other.iterdir()] == [".git"] and [p.name for p in tree.iterdir()] == [".git"])
+    runner.setup_folder.REPO = pathlib.Path(BASE) / "no repo"
+    refuses("a repo whose worktrees can't be listed", "C", lambda one: None, "worktree")
+    runner.setup_folder.REPO = repo
     (pathlib.Path(BASE) / "to-repo").symlink_to(ROOT)
     refuses("a test home through a link to the repo", "C", home_at(lambda one: pathlib.Path(BASE) / "to-repo" / "no-such"), "repo")
     refuses("--out through a link to the repo", "C", lambda one: setattr(one, "out", pathlib.Path(BASE) / "to-repo" / "no-such"), "repo")
@@ -804,6 +1060,36 @@ def refuses_places():
 
 @case
 def refuses_out():
+    for name, place in (("the test home", lambda one: one.home), ("in the test home", lambda one: one.home / "x" / "y"),
+                        ("a settings folder", lambda one: one.folder("C"))):
+        refuses("--out that's " + name, "C", lambda one: setattr(one, "out", place(one)), "test home")
+
+    def out_link(one):
+        one.home.mkdir()
+        (one.base / "link").symlink_to(one.home)
+        one.out = one.base / "link" / "x"
+
+    refuses("--out through a link to the test home", "C", out_link, "test home")
+
+    def temp_at(place):
+        def change(one):
+            place(one).mkdir(parents=True)
+            one.env["TMPDIR"] = str(place(one))
+        return change
+
+    refuses("TMPDIR that's --out", "C", temp_at(lambda one: one.out), "TMPDIR")
+    refuses("TMPDIR in --out", "C", temp_at(lambda one: one.out / "t"), "TMPDIR")
+    refuses("TMPDIR that's the test home", "C", temp_at(lambda one: one.home), "TMPDIR")
+    refuses("TMPDIR in the test home", "C", temp_at(lambda one: one.home / "t"), "TMPDIR")
+    refuses("TMPDIR that isn't there", "C", lambda one: one.env.update(TMPDIR=str(one.base / "gone")), "TMPDIR")
+    one, claude = Case(), Claude()
+    temp_at(lambda one: one.base / "my temp")(one)
+    one.run("C", claude)
+    ok("the working folders are in TMPDIR", all(os.path.dirname(c["cwd"]) == os.path.realpath(one.env["TMPDIR"]) for c in claude.calls))
+    one, claude = Case(), Claude()
+    del one.env["TMPDIR"]
+    one.run("C", claude)
+    ok("with no TMPDIR, the working folders are in /tmp", all(os.path.dirname(c["cwd"]) == os.path.realpath("/tmp") for c in claude.calls))
     one, claude = Case(), Claude()
     one.out.write_text("a file")
     ok("--out that's a file is refused before any call", one.run("C", claude) == 2 and not claude.calls and "the out" in one.text)
@@ -835,6 +1121,12 @@ def lock():
            and not one.folder("C").exists())
         ok("another setup can run at the same time", one.run("B", Claude()) == 0)
         ok("--dry-run doesn't need the lock", one.run("C", never, "--dry-run") == 0)
+        fcntl.flock(held, fcntl.LOCK_SH)
+        ok("a lock that's shared keeps a second run out too", one.run("C", claude) == 2 and not claude.calls)
+        write(one.out / "C-calls.jsonl", "{oops\n")
+        one.run("C", claude)
+        ok("the lock comes before the results and the calls are read", "another run" in one.text)
+        (one.out / "C-calls.jsonl").unlink()
     ok("after that run ends, the next one can start", one.run("C", claude) == 0)
     seen = []
 
@@ -869,6 +1161,10 @@ EXPECTED = sorted(["%s-%d.json" % pair for pair in itertools.product(IDS, (1, 2)
 PROJECT = ROOT / "skills/word-wrangler/evals/files"
 PROJECT_FILES = sorted(str(p.relative_to(PROJECT)) for p in PROJECT.rglob("*") if p.is_file())
 BASE = os.path.realpath(tempfile.mkdtemp())
+# Most cases don't start git for each call: the state of this repo is read once.
+REAL_STATE = runner.plugin_state
+STATE = REAL_STATE(ROOT)
+runner.plugin_state = lambda repo: dict(STATE)
 try:
     for function in cases:
         try:

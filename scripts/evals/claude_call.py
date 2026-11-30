@@ -15,7 +15,11 @@ TIME_LIMIT = 900                                 # seconds for one message
 ALLOWED = re.compile(r"PATH|HOME|USER|TMPDIR|LANG|LC_\w+|SHELL|TERM")
 TRACE = re.compile(r"CLAUDE_CODE_ENABLE_TELEMETRY|OTEL_\w+")
 ACCOUNT_STATUS = (401, 403, 429, 529)
-ACCOUNT_TEXT = re.compile(r"not logged in|run /login|invalid api key|authentication_error|usage limit|hit your .{0,40}limit", re.I)
+ACCOUNT_TEXT = re.compile(
+    r"not logged in|run /login|invalid api key|authentication_error|oauth token (has )?(been )?(expired|revoked)"
+    r"|usage limit|(hit|reached) your .{0,40}limit|credit balance|out of (extra )?usage"
+    r"|connection error|unable to connect|fetch failed|socket hang up|request timed out"
+    r"|ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ETIMEDOUT", re.I)
 
 
 def set_env(setup):
@@ -89,13 +93,44 @@ def result_of(stdout):
     return out if isinstance(out, dict) else None
 
 
-def read_answer(code, stdout, stderr, session=None):
-    """What a result file says about one call. With a session ID, the reply must come from that session."""
+def number(value):
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def own_share(out, before):
+    """A call's own models and cost.
+
+    In a session that goes on, the program's totals include the earlier calls. So the
+    models are those whose usage changed, and the cost is how much the total went up.
+    A total that's smaller than before started again. The program's own account of
+    the call comes first, if it's there.
+    """
+    models, total = out.get("modelUsage"), number(out.get("total_cost_usd"))
+    models = models if isinstance(models, dict) else {}
+    before = before or {}
+    earlier, last = before.get("session_models") or {}, before.get("session_cost_usd") or 0
+    own = sorted(m for m in models if m not in earlier or models[m] != earlier[m])
+    cost = total if total is None or total < last else total - last
+    since = out.get("model_usage_since_last_result")
+    if isinstance(since, dict):
+        own = sorted(since)
+        costs = [number(usage.get("costUSD")) if isinstance(usage, dict) else None for usage in since.values()]
+        if costs and None not in costs:
+            cost = sum(costs)
+    return own, cost, models, total
+
+
+def read_answer(code, stdout, stderr, session=None, before=None):
+    """What a result file says about one call.
+
+    With a session ID, the reply must come from that session. before is the answer to
+    the session's message before this one.
+    """
     found = result_of(stdout)
     out = found or {}
     reply = out.get("result")
     reply = reply if isinstance(reply, str) else ""
-    models = sorted(out.get("modelUsage") or {})
+    models, cost, session_models, session_cost = own_share(out, before)
     why = []
     if code != 0:
         why.append("the exit status is %s" % code)
@@ -113,7 +148,7 @@ def read_answer(code, stdout, stderr, session=None):
         "reply": reply, "words": len(reply.split()), "status": "failed" if why else "ok", "why": why, "exit": code,
         "is_error": out.get("is_error"), "subtype": out.get("subtype"), "error": out.get("error") or out.get("errors"),
         "api_error_status": out.get("api_error_status"), "session_id": out.get("session_id"),
-        "cost_usd": out.get("total_cost_usd"), "usage": out.get("usage"), "duration_ms": out.get("duration_ms"),
+        "cost_usd": cost, "session_cost_usd": session_cost, "session_models": session_models, "usage": out.get("usage"), "duration_ms": out.get("duration_ms"),
         "permission_denials": out.get("permission_denials"), "turns": out.get("num_turns"), "models_used": models,
         "stdout": stdout[-2000:] if found is None else "", "stderr": stderr.strip()[-2000:],
     }
