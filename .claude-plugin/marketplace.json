@@ -1,0 +1,14 @@
+{
+  "name": "word-wrangler",
+  "description": "The word-wrangler plugin: clear replies in the Google developer documentation style.",
+  "owner": {
+    "name": "Chris Clark"
+  },
+  "plugins": [
+    {
+      "name": "word-wrangler",
+      "source": "./",
+      "description": "Adds wording rules to each session so that replies are easy to read once and act on."
+    }
+  ]
+}

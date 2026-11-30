@@ -1,0 +1,10 @@
+{
+  "name": "word-wrangler",
+  "description": "Makes Claude's replies clear and easy to act on, using wording rules from the Google developer documentation style guide.",
+  "version": "0.1.0",
+  "license": "MIT",
+  "author": {
+    "name": "Chris Clark"
+  },
+  "repository": "https://github.com/kurisu1024/word-wrangler"
+}
