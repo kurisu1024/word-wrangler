@@ -1,0 +1,6 @@
+serial,instrument,column,put_in
+T-031,thermometer,temp_c,2024-04-12
+H-118,humidity sensor,humidity_pct,2024-04-12
+W-207,wind speed cups,wind_ms,2025-05-03
+V-052,wind vane,wind_deg,2025-05-03
+R-016,rain gauge,rain_tips,2026-11-03
