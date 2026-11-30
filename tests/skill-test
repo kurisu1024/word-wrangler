@@ -28,6 +28,10 @@ deciders() {
 # never_cut: the never-cut paragraphs of full.md. sentences <file>: one sentence for each line.
 never_cut() { awk '/^Never cut, /{p=1} /^Who decides: /{p=0} p' hooks/full.md; }
 sentences() { sed -e 's/^- //' "$1" | awk '{gsub(/\. /, ".\n"); print}'; }
+# words <file>: the Avoid and Write columns of its word table, without the header.
+words() { awk -F' *[|] *' '$2=="Avoid"{p=1;next} p && /^[|]/ && $2!="---"{print $2 "|" $3} !/^[|]/{p=0}' "$1"; }
+# split_just: the design's one row for "just" as the two rows of the word list.
+split_just() { sed "s/^just, simply, easily, quickly|\(.*\)/just|\1#simply, easily, quickly|\1/" | tr "#" "\n"; }
 # own: the skill without its frontmatter and its examples.
 own() { awk 'NR<=4{next} /^## /{p=($0!="## Examples")} NR>4 && (p || !seen) {print} /^## /{seen=1}' "$SKILL"; }
 
@@ -62,13 +66,27 @@ A report to an agent keeps every fact.
 If the user asks for detail, they get it in full.
 Two or more steps are numbered, and so are choices.
 Test results are "passed", "failed", or "didn't run".
+Each command has its own block.
+A paragraph has at most three sentences.
 LINES
 while IFS= read -r line; do
   ok "the skill has the line: $line" 'grep -qxF -- "$line" "$SKILL"'
 done <<'LINES'
-- The 120-word limit and the leave-out rule are for a report in chat. A PR body, an issue comment, a document, or a saved report keeps every fact that its reader needs, and the sections that are required.
-- In posted text, "you" is the reader, not the user. For something that wasn't checked, write 'Not checked: ...'.
+- The 120-word limit and the leave-out rule are for a report in chat. A PR body, an issue comment, a commit message, a document, or a saved report keeps every fact that its reader needs. It also keeps the sections that are required.
+- In a chat report, leave out commands that were run, findings that changed nothing, and a replay of the task. Give hashes, counts, and IDs only if the user will use them.
+- Each command has its own block.
+- A paragraph has at most three sentences.
+- Mark a claim that wasn't checked as unchecked. Use no superlatives.
+- PR bodies, issue comments, and commit messages never say "I". In this skill, "posted text" means those three. A document or a saved report may say "I".
+- "You" is the user. "I" is the assistant, except in posted text.
+- In posted text, "you" is the reader, not the user. For something that wasn't checked, write 'Not checked: ...'. Don't turn what you didn't check into a claim about everyone.
 - In the main session, open a file that the user needs to see, with the app that their notes name.
+LINES
+while IFS= read -r line; do
+  ok "the design has the line: $line" 'grep -qxF -- "$line" "$DESIGN"'
+done <<'LINES'
+- A claim that wasn't checked is marked as unchecked. No superlatives.
+| 29 | Don't make claims that the reader can't check. Mark a guess as a guess. | [Excessive claims](https://developers.google.com/style/excessive-claims) |
 LINES
 ok "the first layout line is the first shape line of full.md" '[ "$(section "$SKILL" Layout | grep "^- " | head -1)" = "$FIRST" ] && [ "$(grep -A1 "^Shape$" hooks/full.md | tail -1)" = "$FIRST" ]'
 ok "the last read has its first, third, and last lines" '[ "$(section "$SKILL" "Last read" | grep "^- " | sed -n "1p;3p;10p")" = "$READ" ]'
@@ -76,6 +94,12 @@ ok "who decides has the four parts of full.md, in order" '[ "$(deciders | wc -l)
 ok "the design has seven examples"          '[ "$(section "$DESIGN" Examples | grep -oE "^### [0-9]+" | tr -dc "0-9")" = 1234567 ]'
 ok "the examples match the design, word for word" '[ "$(section "$SKILL" Examples | grep -c "^### ")" = 7 ] && [ "$(section "$SKILL" Examples)" = "$(section "$DESIGN" Examples)" ]'
 ok "the skill links to the word list"       'section "$SKILL" "Word list" | grep -qF "](word-list.md)"'
+ok "the word list matches the design"       '[ "$(words "$DESIGN" | wc -l)" -gt 10 ] && [ "$(words $DIR/word-list.md)" = "$(words "$DESIGN" | split_just)" ]'
+ok "scripts/count uses the real word list"  '(
+  tmp=$(mktemp -d); trap "rm -rf $tmp" EXIT
+  out=$(echo "Let'"'"'s utilize e.g. this." | env -u WORD_LIST scripts/count --json - 2>"$tmp/err") &&
+  [ "$(jq -r "[.breaks[].kind] | join(\",\")" <<<"$out")" = word,word,word ] && [ ! -s "$tmp/err" ]
+)'
 ok "every relative link resolves"           '(
   n=0
   for link in $(grep -oE "\]\([^)]+\)" "$SKILL" | sed -e "s/^](//" -e "s/)$//" | grep -v "^https://"); do
@@ -85,6 +109,6 @@ ok "every relative link resolves"           '(
 )'
 ok "posted text never says I"               'section "$SKILL" "House rules" | grep -qF "PR bodies, issue comments, and commit messages never say \"I\"."'
 ok "the last read has ten lines"            '[ "$(section "$SKILL" "Last read" | grep -c "^- \[ \] ")" = 10 ] && [ "$(section "$SKILL" "Last read" | grep -cE "^ *([-*+]|[0-9]+\.) ")" = 10 ]'
-ok "the skill names no owner"               '[ -s "$SKILL" ] && for n in $(jq -r .author.name .claude-plugin/plugin.json); do ! grep -qiw "$n" "$SKILL" || exit 1; done'
+ok "the skill names no owner"               '( [ -s "$SKILL" ] || exit 1; for n in $(jq -r .author.name .claude-plugin/plugin.json); do ! grep -qiw "$n" "$SKILL" || exit 1; done )'
 ok "the skill's own text has no break"      'out=$(own | scripts/count --json -) && [ "$(jq -r .words <<<"$out")" -gt 300 ] && [ "$(jq -r ".breaks | length" <<<"$out")" = 0 ]'
 exit "$bad"

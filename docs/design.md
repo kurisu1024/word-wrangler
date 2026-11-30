@@ -31,7 +31,7 @@ word-wrangler/
   hooks/subagent.md                 rules for each subagent
   skills/word-wrangler/SKILL.md     all rules, with invented before and after examples
   skills/word-wrangler/word-list.md words to avoid and what to write instead
-  skills/word-wrangler/evals/       prompts, fact lists, and evals.json
+  skills/word-wrangler/evals/       prompts, fact lists, and evals.json (later)
   scripts/count                     counts what a script can count
   scripts/check                     runs every test in tests/
   tests/                            bash tests
@@ -77,7 +77,7 @@ Shape
 - A chat report to the user is about 120 words or fewer: what changed, what failed, and what needs the user. More detail goes in a file. A report to an agent keeps every fact.
 - Everything that the user must do is in one place. Two or more steps are numbered, and so are choices. Each command has its own block.
 - One recommendation and one reason. Another option only if the choice is close.
-- Commands that were run, findings that changed nothing, and a replay of the task are left out. Hashes, counts, and IDs appear only if the user will use them.
+- In a chat report, commands that were run, findings that changed nothing, and a replay of the task are left out. Hashes, counts, and IDs appear only if the user will use them.
 - A file that the user needs to see is opened for them with the app their notes name.
 - If the user asks for detail, they get it in full.
 
@@ -112,7 +112,7 @@ Reports to the main session keep every fact, failure, skipped step, and uncertai
 
 Text that a person will read puts the outcome first. It says who does each action, and the condition before the instruction. Two or more steps are numbered, words are plain and literal, and names are explained or left out.
 
-PR bodies, issue comments, and commit messages never say "I". Before writing one, load the word-wrangler:word-wrangler skill if it's available.
+PR bodies, issue comments, and commit messages never say "I". Before writing one, a document, or a saved report, load the word-wrangler:word-wrangler skill if it's available.
 ```
 
 A fork inherits the main session's text, including the length rule. The "report to an agent" rule in that text covers it.
@@ -177,7 +177,7 @@ Google entries, used as they are:
 | kill, abort | stop, exit, cancel, or end |
 | hang, hung | stop responding |
 | blast radius | affected area |
-| sanity check | quick check |
+| sanity check | confidence check |
 | dummy value | placeholder |
 | may (possibility) | might or can |
 | once (meaning after) | after |
@@ -320,7 +320,11 @@ After:
 
 ## Tests
 
-Scripts check the hooks, the text limits, and that the shipped texts match this file. The tests of the rules aren't in the repo yet. Each will be an invented prompt with a list of required facts. The prompts will also run with no rules and in a long session, and two graders will score each reply independently. The rules pass only if no reply loses a required fact.
+Scripts check the hooks, `scripts/count`, the text limits, and the skill's structure. They also check that the hook texts match this file. For the skill, they compare the rules, the examples, and the word list with this file.
+
+The tests of the rules aren't in the repo yet. Each will be an invented prompt with a list of required facts. The prompts will also run with no rules and in a long session, and two graders will score each reply independently.
+
+The rules pass only if no reply loses a required fact.
 
 ## Known limits
 

@@ -17,7 +17,7 @@ Exempt from every entry: code, commands, quotations, error messages, UI labels, 
 | kill, abort | stop, exit, cancel, or end | Google | no |
 | hang, hung | stop responding | Google | no |
 | blast radius | affected area | Google | yes |
-| sanity check | quick check | Google | yes |
+| sanity check | confidence check | Google | yes |
 | dummy value | placeholder | Google | yes |
 | may (possibility) | might or can | Google | no |
 | once (meaning after) | after | Google | no |

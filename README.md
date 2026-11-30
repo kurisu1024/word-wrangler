@@ -2,13 +2,15 @@
 
 word-wrangler is a Claude Code plugin that makes Claude's replies easier to read once and act on. It adds a short set of wording rules to each session. The rules are adapted from the Google developer documentation style guide.
 
-A reply starts with the outcome. It names who does each action, uses plain words, and never drops a failure, a skipped step, a risk, or a question that blocks the work.
+A reply starts with the outcome. It names who does each action, and it uses plain words. It never drops a failure, a skipped step, a risk, or a question that blocks the work.
 
 The plugin also ships a skill with all the rules and examples. Claude loads it before a PR body, an issue comment, a commit message, a document, or a saved report.
 
 ## Requirements
 
 The plugin needs Bash, and `jq`, which macOS 15 and later include. Without `jq`, every message gets the fallback, and Claude says that word-wrangler didn't load.
+
+It also uses `cksum`, which every Mac has. Without `cksum`, every message gets the full rules.
 
 ## Install
 
@@ -28,6 +30,8 @@ scripts/check
 
 The script runs every executable `tests/*-test` file and exits with 1 if any of them fails. The tests need Bash, Python 3, and `jq`.
 
+To check one file, run `scripts/count <file>`. It reports long sentences, long paragraphs, semicolons, exclamation points, one-item lists, and words to avoid.
+
 ## Turn it off
 
 Run `/plugin disable word-wrangler@word-wrangler`, and then `/reload-plugins`. To remove it, run `/plugin uninstall word-wrangler@word-wrangler`.
@@ -36,7 +40,7 @@ Run `/plugin disable word-wrangler@word-wrangler`, and then `/reload-plugins`. T
 
 The hooks run on your computer and send nothing anywhere.
 
-The plugin writes one small file for each session in its data folder. The file holds only a checksum of the rules. When a later session starts, the plugin removes files older than 30 days.
+The plugin writes one small file for each session in its data folder. The file's name is the session ID, and the file holds only a checksum of the rules. When a later session starts, the plugin removes files older than 30 days.
 
 Turning the plugin off doesn't remove text that's already in an open session.
 

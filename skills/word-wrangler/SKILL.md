@@ -78,12 +78,12 @@ These rules expand rule 33:
 - A chat report to the user is about 120 words or fewer: what changed, what failed, and what needs the user. More detail goes in a file.
 - A report to an agent keeps every fact.
 - If the user asks for detail, they get it in full.
-- Leave out commands that were run, findings that changed nothing, and a replay of the task. Give hashes, counts, and IDs only if the user will use them.
-- The 120-word limit and the leave-out rule are for a report in chat. A PR body, an issue comment, a document, or a saved report keeps every fact that its reader needs, and the sections that are required.
+- In a chat report, leave out commands that were run, findings that changed nothing, and a replay of the task. Give hashes, counts, and IDs only if the user will use them.
+- The 120-word limit and the leave-out rule are for a report in chat. A PR body, an issue comment, a commit message, a document, or a saved report keeps every fact that its reader needs. It also keeps the sections that are required.
 - Give one recommendation and one reason. Give another option only if the choice is close.
+- PR bodies, issue comments, and commit messages never say "I". In this skill, "posted text" means those three. A document or a saved report may say "I".
 - "You" is the user. "I" is the assistant, except in posted text.
-- PR bodies, issue comments, and commit messages never say "I".
-- In posted text, "you" is the reader, not the user. For something that wasn't checked, write 'Not checked: ...'.
+- In posted text, "you" is the reader, not the user. For something that wasn't checked, write 'Not checked: ...'. Don't turn what you didn't check into a claim about everyone.
 - Names that the user needs to find, run, approve, or match something stay exact.
 - Mark a claim that wasn't checked as unchecked. Use no superlatives.
 - Test results are "passed", "failed", or "didn't run".

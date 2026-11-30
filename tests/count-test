@@ -53,6 +53,40 @@ ok "plain output is line: kind: detail"     '[ "$(count $FX/semicolon.md)" = "1:
 ok "lines are the original file lines" '[ "$(field "[.breaks[] | \"\(.line) \(.kind)\"] | join(\",\")" $FX/lines.md)" = "4 semicolon,8 word,8 exclamation,14 word" ]'
 ok "words are the prose and list words, not headings or code" '[ "$(field .words $FX/lines.md)" = 20 ]'
 
+ok "an unindented fence after a blank line keeps the list" '[ -z "$(kinds $FX/steps-fence-unindented.md)" ]'
+ok "a paragraph after that fence ends the list" '[ "$(kinds $FX/fence-then-paragraph.md)" = one-item-list,one-item-list ]'
+ok "a shorter fence or another character does not close a fence" '[ "$(field "[.breaks[] | \"\(.line) \(.kind)\"] | join(\",\")" $FX/fence-close-length.md)" = "5 semicolon" ] && [ "$(field "[.breaks[] | \"\(.line) \(.kind)\"] | join(\",\")" $FX/fence-close-character.md)" = "5 semicolon" ]'
+ok "a term matches whole words only"        '[ -z "$(echo "They utilized it and reutilize it." | kinds -)" ] && [ "$(echo "They utilize it." | kinds -)" = word ]'
+ok "a curly apostrophe matches a straight one" '[ "$(echo "Let’s go." | kinds -)" = word ] && [ "$(echo "Let'"'"'s go." | kinds -)" = word ]'
+
+# Four sentences are a long-paragraph, so each of these holds three if the abbreviation ends none.
+for a in Mr. Mrs. Ms. Dr. vs. a.m. p.m. U.S. e.g. i.e.; do
+  ok "$a does not end a sentence" '[ -z "$(echo "One $a two. Three here. Four here." | kinds -)" ]'
+done
+ok "a word like an abbreviation still ends a sentence" '[ "$(echo "It took 20 ms. Two. Three. Four." | kinds -)" = long-paragraph ] && [ "$(echo "See xvs. Two. Three. Four." | kinds -)" = long-paragraph ]'
+ok "a question mark after an abbreviation ends a sentence" '[ "$(echo "At 9 a.m.? Two. Three. Four." | kinds -)" = long-paragraph ]'
+
+ok "HTML comments count for nothing"        '[ "$(field "[.breaks[] | \"\(.line) \(.kind)\"] | join(\",\")" $FX/comments.md)" = "9 semicolon,18 semicolon" ] && [ "$(field .words $FX/comments.md)" = 10 ]'
+ok "a comment inside a paragraph does not split it" '[ "$(kinds $FX/comment-in-paragraph.md)" = long-paragraph ]'
+ok "a comment mark in code or a quote, or one that never closes, hides nothing" '[ "$(field "[.breaks[] | \"\(.line) \(.kind)\"] | join(\",\")" $FX/comments-not.md)" = "3 semicolon,7 semicolon,11 semicolon,13 exclamation,15 semicolon" ]'
+
+# timed <text expression>: the count of that Python text takes less than 2 seconds.
+timed() { python3 -c "print($1)" | python3 tests/lib/within.py 2 scripts/count --json - >/dev/null; }
+ok "50,000 dots take less than 2 seconds"   'timed "\".\" * 50000" && timed "\".\" * 50000 + \"x\"" && timed "\". \" * 50000" && timed "\"!\" * 50000 + \"x\""'
+
+# deaf <file>: the status when nothing reads the output. 1 if anything is on stderr.
+deaf() { python3 -c "import os, subprocess, sys; r, w = os.pipe(); os.close(r); p = subprocess.run(sys.argv[1:], stdout=w, stderr=subprocess.PIPE); sys.exit(p.returncode or bool(p.stderr))" scripts/count "$@"; }
+ok "a reader that is gone: exit 0 and no traceback" '(
+  tmp=$(mktemp -d); trap "rm -rf $tmp" EXIT
+  python3 -c "print(\"A; b.\\n\\n\" * 20000)" > "$tmp/big.md"
+  deaf "$tmp/big.md" && deaf $FX/semicolon.md && deaf --json $FX/semicolon.md && deaf --help
+)'
+ok "a closed stdout: exit 0 and no traceback" 'err=$(count $FX/semicolon.md 2>&1 >&-) && [ -z "$err" ] && err=$(count --json $FX/semicolon.md 2>&1 >&-) && [ -z "$err" ]'
+ok "a closed stdin: exit 2 and no traceback" 'err=$(count - 2>&1 >/dev/null <&-); [ $? -eq 2 ] && [ "$(printf "%s\n" "$err" | wc -l)" -eq 1 ] && ! grep -q Traceback <<<"$err"'
+ok "a letter that the output cannot hold is escaped" '[ "$(echo "Café; open" | PYTHONIOENCODING=ascii count -)" = "1: semicolon: Caf\\xe9;" ]'
+ok "-h and --help print the usage and exit 0" 'for h in -h --help; do out=$(count $h 2>/dev/null) && grep -q "^Usage: count" <<<"$out" || bad_help=1; done; [ -z "${bad_help:-}" ]'
+ok "the help says that inline quotes count" 'count --help | grep -qi "inline quotes count"'
+
 # The list is optional: without it, everything else still counts.
 ok "a missing list warns once on stderr, exits 0, and counts the rest" '(
   err=$(WORD_LIST=$FX/none.md scripts/count --json $FX/words-case.md 2>&1 >/dev/null); rc=$?

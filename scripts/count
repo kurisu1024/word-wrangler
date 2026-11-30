@@ -2,6 +2,7 @@
 """Count what a script can count in a Markdown reply.
 
 Usage: count [--report] [--json] <file or ->
+       count -h | --help
 
 Prints one line per break: <line>: <kind>: <detail>. With --json, prints
 {"words": int, "breaks": [{"line", "kind", "detail"}], "per100": float}.
@@ -12,7 +13,8 @@ more), semicolon, exclamation, word (a hit from the word list),
 one-item-list, and with --report, too-long (more than 120 words).
 
 Not counted as prose: fenced and indented code, inline code, block quotes,
-URLs, table rows, and headings. Word list: $WORD_LIST, or
+URLs, table rows, headings, and HTML comments. Inline quotes count, because a
+script can't tell them from prose. Word list: $WORD_LIST, or
 skills/word-wrangler/word-list.md beside this script's folder. Python 3.9,
 standard library only.
 """
@@ -30,12 +32,16 @@ FENCE = re.compile(r"^\s*(?:(`{3,})[^`]*|(~{3,}).*)$")
 HEADING = re.compile(r"#{1,6}(\s|$)")
 RULE = re.compile(r"([-*_])(\s*\1){2,}$")
 ITEM = re.compile(r"^(\s*)(?:[-*+]|\d{1,9}[.)])(?:\s+|$)")
-SENTENCE_END = re.compile(r"[.?!]+[\"'\u201d)\]]*(?=\s|$)")
-ABBREVIATION = re.compile(r"(?<![\w.])(?:e\.g|i\.e)\.$", re.I)
+SENTENCE_END = re.compile(r"(?<![.?!])[.?!]+[\"'\u201d)\]]*(?=\s|$)")
+ABBREVIATION = re.compile(r"(?<![\w.])(?:(?i:e\.g|i\.e|a\.m|p\.m|vs)|Mr|Mrs|Ms|Dr|U\.S)\.$")
+CLOSERS = "\"'\u201d)]"   # what can follow the mark that ends a sentence
+CODE_OR_COMMENT = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)|<!--")
 
 
 def read_input(path):
     if path == "-":
+        if sys.stdin is None:
+            raise OSError("standard input is closed")
         data = sys.stdin.buffer.read()
     else:
         with open(path, "rb") as handle:
@@ -103,6 +109,31 @@ def fence_of(match):
     return marks[0], len(marks)
 
 
+def hide_comments(line, inside, closes_later):
+    """Take the HTML comments out of one line. Return (line, still inside a comment).
+
+    A mark in inline code starts no comment, and neither does one that never ends.
+    """
+    kept = ""
+    pos = 0
+    start = 0
+    while True:
+        if inside:
+            end = line.find("-->", start)
+            if end < 0:
+                return kept, True
+            pos = end + 3
+            if not kept or kept[-1] == " ":
+                pos += len(line[pos:]) - len(line[pos:].lstrip(" "))
+            inside = False
+        found = next((m for m in CODE_OR_COMMENT.finditer(line, pos) if not m.group(1)), None)
+        if not found or not (closes_later or "-->" in line[found.start() + 2:]):
+            return kept + line[pos:], False
+        kept += line[pos:found.start()]
+        start = found.start() + 2
+        inside = True
+
+
 def blocks_of(lines):
     """Split lines into blocks: ("para" | "item", indent, [(line number, text)]).
 
@@ -115,6 +146,9 @@ def blocks_of(lines):
     cur = None        # the open paragraph or item text
     fence = None      # (character, length) while inside a fence
     cols = []         # content column of each open list item
+    in_list = False   # an item was seen, and the list hasn't ended
+    comment = False   # inside an HTML comment
+    last_close = max((n for n, l in enumerate(lines, 1) if "-->" in l), default=0)
     blank_before = True
     quote = False     # the previous line was in a block quote
 
@@ -131,20 +165,27 @@ def blocks_of(lines):
             if s and set(s) == {fence[0]} and len(s) >= fence[1]:
                 fence = None
             continue
+        indent = len(line) - len(line.lstrip(" "))
+        rel = indent - (cols[-1] if cols else 0)
+        code = bool(s) and not comment and blank_before and rel >= 4
+        if not code and (comment or ("<!--" in line and s[0] != ">")):
+            was_comment = comment
+            line, comment = hide_comments(line, comment, n < last_close)
+            s = line.strip()
+            if was_comment and not s:
+                continue
         if not s:
             close()
             quote = False
             blank_before = True
             continue
-        indent = len(line) - len(line.lstrip(" "))
-        rel = indent - (cols[-1] if cols else 0)
         rule = RULE.match(s)
         item = None if rule else ITEM.match(line)
         heading = HEADING.match(s)
         fenced = FENCE.match(line)
         starts = bool(fenced or item or rule or heading or s[0] in ">|")
         was_blank, blank_before = blank_before, False
-        if was_blank and rel >= 4:
+        if code:
             blocks.append(("sep",))
             continue
         if not starts and (cur or quote):
@@ -153,19 +194,20 @@ def blocks_of(lines):
             continue
         close()
         quote = False
-        had_list = bool(cols)
         if heading:
             del cols[:]
         if item or was_blank:
             while cols and indent < cols[-1]:
                 cols.pop()
-        if had_list and not cols and not item:
+        if in_list and not cols and not item and not fenced:
             blocks.append(("end",))
+            in_list = False
         if fenced:
             blocks.append(("sep",))
             fence = fence_of(fenced)
         elif item:
             cols.append(item.end())
+            in_list = True
             text = line[item.end():]
             opener = FENCE.match(text)
             if opener:
@@ -215,7 +257,7 @@ def sentences(text):
     spans = []
     pos = 0
     for m in SENTENCE_END.finditer(text):
-        if ABBREVIATION.search(text[max(0, m.start() - 5):m.start() + 1]):
+        if m.group(0).rstrip(CLOSERS) == "." and ABBREVIATION.search(text[max(0, m.start() - 5):m.start() + 1]):
             continue
         spans.append((pos, m.end()))
         pos = m.end()
@@ -304,6 +346,9 @@ def main(argv):
             report = True
         elif arg == "--json":
             as_json = True
+        elif arg in ("-h", "--help"):
+            print(__doc__.strip())
+            return 0
         elif arg == "-" or not arg.startswith("-"):
             paths.append(arg)
         else:
@@ -330,5 +375,19 @@ def main(argv):
     return 0
 
 
+def run(argv):
+    """main, with output that any terminal can hold and no noise if nothing reads it."""
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w")
+    sys.stdout.reconfigure(errors="backslashreplace")
+    try:
+        status = main(argv)
+        sys.stdout.flush()
+    except BrokenPipeError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        status = 0
+    return status
+
+
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(run(sys.argv[1:]))

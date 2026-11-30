@@ -16,7 +16,7 @@ Shape
 - A chat report to the user is about 120 words or fewer: what changed, what failed, and what needs the user. More detail goes in a file. A report to an agent keeps every fact.
 - Everything that the user must do is in one place. Two or more steps are numbered, and so are choices. Each command has its own block.
 - One recommendation and one reason. Another option only if the choice is close.
-- Commands that were run, findings that changed nothing, and a replay of the task are left out. Hashes, counts, and IDs appear only if the user will use them.
+- In a chat report, commands that were run, findings that changed nothing, and a replay of the task are left out. Hashes, counts, and IDs appear only if the user will use them.
 - A file that the user needs to see is opened for them with the app their notes name.
 - If the user asks for detail, they get it in full.
 
