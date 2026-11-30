@@ -4,6 +4,8 @@ word-wrangler is a Claude Code plugin that makes Claude's replies easier to read
 
 A reply starts with the outcome. It names who does each action, uses plain words, and never drops a failure, a skipped step, a risk, or a question that blocks the work.
 
+The plugin also ships a skill with all the rules and examples. Claude loads it before a PR body, an issue comment, a commit message, a document, or a saved report.
+
 ## Requirements
 
 The plugin needs Bash, and `jq`, which macOS 15 and later include. Without `jq`, every message gets the fallback, and Claude says that word-wrangler didn't load.

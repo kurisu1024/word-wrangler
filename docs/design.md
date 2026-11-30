@@ -26,7 +26,7 @@ word-wrangler/
   .claude-plugin/marketplace.json   lists the one plugin, at ./
   hooks/hooks.json                  the three hooks
   hooks/inject.sh                   chooses a text, prints it as hook JSON, always exits 0
-  hooks/full.md                     full rules, once per session
+  hooks/full.md                     full rules, at session start, after an update, and after compaction
   hooks/reminder.md                 short rules, on each message
   hooks/subagent.md                 rules for each subagent
   skills/word-wrangler/SKILL.md     all rules, with invented before and after examples
@@ -74,8 +74,8 @@ Skills keep their structure, such as required sections. These rules decide wordi
 Shape
 - The first sentence is the outcome or the answer. A yes-or-no question gets yes or no first.
 - A task report says done, partly done, in progress, not done, or blocked.
-- A report that the user reads is about 120 words or fewer: what changed, what failed, and what needs the user. More detail goes in a file. A report to an agent keeps every fact.
-- Everything that the user must do is in one place. Choices and steps are numbered. Each command has its own block.
+- A chat report to the user is about 120 words or fewer: what changed, what failed, and what needs the user. More detail goes in a file. A report to an agent keeps every fact.
+- Everything that the user must do is in one place. Two or more steps are numbered, and so are choices. Each command has its own block.
 - One recommendation and one reason. Another option only if the choice is close.
 - Commands that were run, findings that changed nothing, and a replay of the task are left out. Hashes, counts, and IDs appear only if the user will use them.
 - A file that the user needs to see is opened for them with the app their notes name.
@@ -98,9 +98,9 @@ Before a PR body, an issue comment, a commit message, a document, or a saved rep
 ```text
 WORD-WRANGLER reminder. The user reads each reply once, while doing other work. The first sentence is the outcome or the answer.
 
-Everything the user must do is in one place, with steps numbered. Failures, skipped steps, risks, and uncertainty are never cut, even from a short box. Words are plain and literal, and names are explained or left out.
+Everything the user must do is in one place, with two or more steps numbered. Failures, skipped steps, risks, and uncertainty are never cut, even from a short box. Words are plain and literal, and names are explained or left out.
 
-A report to the user is about 120 words. A report to an agent keeps every fact. Project and user instructions decide content.
+A chat report to the user is about 120 words. A report to an agent keeps every fact. Project and user instructions decide content.
 ```
 
 ### Text of `hooks/subagent.md`
@@ -110,7 +110,7 @@ WORD-WRANGLER for subagents. If the task asks for an output format, that format 
 
 Reports to the main session keep every fact, failure, skipped step, and uncertainty. No fact is left out to save space.
 
-Text that a person will read puts the outcome first. It says who does each action, and the condition before the instruction. Steps are numbered, words are plain and literal, and names are explained or left out.
+Text that a person will read puts the outcome first. It says who does each action, and the condition before the instruction. Two or more steps are numbered, words are plain and literal, and names are explained or left out.
 
 PR bodies, issue comments, and commit messages never say "I". Before writing one, load the word-wrangler:word-wrangler skill if it's available.
 ```

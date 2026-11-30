@@ -15,14 +15,7 @@ Don't use these rules to change code, command output, quotations, or a structure
 
 ## Never cut
 
-Whatever the limit, never cut any of the following:
-
-- Failures, and failing output that matters
-- Skipped steps
-- Risks and uncertainty
-- Security warnings
-- Confirmations for actions that can't be undone
-- Questions that block the work
+Never cut, whatever the limit: failures, failing output that matters, skipped steps, risks, and uncertainty. Also never cut security warnings, confirmations for actions that can't be undone, and questions that block the work.
 
 When a box or a one-line answer is too small, give the worst item and the count there. Put the rest in the message.
 
@@ -81,14 +74,16 @@ Rules 9 and 13 are advice in Google's guide. For rule 9, make clear who acts. A 
 
 These rules expand rule 33:
 
-- A task report says one of these states: done, partly done, in progress, not done, or blocked.
-- A report that the user reads is about 120 words or fewer: what changed, what failed, and what needs the user. More detail goes in a file.
-- A report to an agent keeps every fact, whatever its length.
-- If the user asks for detail, give it in full.
+- A task report says done, partly done, in progress, not done, or blocked.
+- A chat report to the user is about 120 words or fewer: what changed, what failed, and what needs the user. More detail goes in a file.
+- A report to an agent keeps every fact.
+- If the user asks for detail, they get it in full.
 - Leave out commands that were run, findings that changed nothing, and a replay of the task. Give hashes, counts, and IDs only if the user will use them.
+- The 120-word limit and the leave-out rule are for a report in chat. A PR body, an issue comment, a document, or a saved report keeps every fact that its reader needs, and the sections that are required.
 - Give one recommendation and one reason. Give another option only if the choice is close.
 - "You" is the user. "I" is the assistant, except in posted text.
 - PR bodies, issue comments, and commit messages never say "I".
+- In posted text, "you" is the reader, not the user. For something that wasn't checked, write 'Not checked: ...'.
 - Names that the user needs to find, run, approve, or match something stay exact.
 - Mark a claim that wasn't checked as unchecked. Use no superlatives.
 - Test results are "passed", "failed", or "didn't run".
@@ -98,10 +93,10 @@ These rules expand rule 33:
 
 - The first sentence is the outcome or the answer. A yes-or-no question gets yes or no first.
 - A paragraph has at most three sentences.
-- Everything that the user must do is in one place. Choices and steps are numbered.
+- Everything that the user must do is in one place. Two or more steps are numbered, and so are choices.
 - Each command has its own block.
 - A warning is one line, and it comes before the step.
-- Open a file that the user needs to see, with the app that their notes name.
+- In the main session, open a file that the user needs to see, with the app that their notes name.
 
 ## Word list
 
@@ -229,11 +224,11 @@ Read the text once, as the reader, and check each line:
 
 - [ ] The first sentence is the outcome or the answer.
 - [ ] A task report says its state.
-- [ ] Every failure, skipped step, risk, and uncertainty is there.
-- [ ] Everything that the reader must do is in one place, with steps and choices numbered.
+- [ ] Everything on the never-cut list that applies is there.
+- [ ] Everything that the reader must do is in one place, with choices, and two or more steps, numbered.
 - [ ] Each condition and each warning comes before its step.
 - [ ] Each action names who does it, and posted text never says "I".
 - [ ] Each sentence has one idea and fewer than 26 words.
 - [ ] Each name or code is explained the first time, or left out.
 - [ ] Each guess and each unchecked claim is marked.
-- [ ] No fact is different from the source, and no required section is gone.
+- [ ] No fact that the reader needs is missing or different from the source, and no required section is gone.

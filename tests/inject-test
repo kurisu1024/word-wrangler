@@ -25,13 +25,14 @@ STUB_NEMPTY="case \"\$1\" in -n*) exit 0;; esac; exec $REALJQ \"\$@\""
 fresh() { root=$(mktemp -d "$base/r.XXXXXX"); cp -R hooks "$root/hooks"; data="$root/data"; mkdir -p "$data"; }
 # call <mode> <json> [shell snippet]: the one way a case calls the script.
 # The snippet runs first, in a subshell, to change the environment (unset a variable, set PATH).
+# It can also set via, a command that runs the script.
 # It records a non-zero exit status (a writer killed by a closed pipe counts) and anything on stderr.
 call() {
   local rc=0
   (
     export CLAUDE_PLUGIN_ROOT="$root" CLAUDE_PLUGIN_DATA="$data"
     eval "${3:-:}"
-    printf '%s' "$2" | /bin/bash "$root/hooks/inject.sh" "$1"
+    printf '%s' "$2" | ${via:-} /bin/bash "$root/hooks/inject.sh" "$1"
   ) 2>>"$errlog" || rc=$?
   [ "$rc" -eq 0 ] || echo "$rc" >> "$rclog"
   return 0
@@ -70,6 +71,9 @@ nosum() {
 }
 STUB_SUMFAIL='echo "1 2"; echo oops >&2; exit 1'
 STUB_SUMEMPTY='exit 0'
+# limited <mode>: full is printed within 3 seconds. Used when the mark path could block the script.
+LIMIT="via=\"python3 $PWD/tests/lib/within.py 3\""
+limited() { [ "$(call "$1" "$P" "$LIMIT" | text)" = "$(cat hooks/full.md)" ]; }
 # Every case also asserts exit status 0 and an empty stderr.
 ok() {
   : > "$errlog"; : > "$rclog"; fresh
@@ -132,7 +136,14 @@ ok "a mark with an old checksum prints full and is updated" 'setold "1 2"; [ "$(
 ok "an empty mark prints full and is updated" 'setold ""; [ "$(run prompt "$P" | text)" = "$(cat hooks/full.md)" ] && [ "$(mark)" = "$(sum)" ] && [ "$(run prompt "$P" | text)" = "$(cat hooks/reminder.md)" ]'
 ok "a changed full.md is printed once"        'run session "$S" >/dev/null; echo "One more rule." >> "$root/hooks/full.md"; [ "$(run prompt "$P" | text)" = "$(cat "$root/hooks/full.md")" ] && [ "$(run prompt "$P" | text)" = "$(cat hooks/reminder.md)" ]'
 ok "an unreadable mark prints full"           'setold "$(sum)"; chmod 000 "$data/sessions/abc-1"; [ "$(run prompt "$P" | text)" = "$(cat hooks/full.md)" ]'
-ok "a folder in place of the mark prints full" 'mkdir -p "$data/sessions/abc-1"; [ "$(run prompt "$P" | text)" = "$(cat hooks/full.md)" ]'
+ok "a folder in place of the mark: full, nothing written" 'mkdir -p "$data/sessions/abc-1"; limited prompt && limited session && limited prompt && [ -d "$data/sessions/abc-1" ] && [ -z "$(ls -A "$data/sessions/abc-1")" ]'
+ok "a FIFO in place of the mark: full on a prompt, not blocked" 'mkdir -p "$data/sessions"; mkfifo "$data/sessions/abc-1"; limited prompt && limited prompt && [ -p "$data/sessions/abc-1" ]'
+ok "a FIFO in place of the mark: full on a session, not blocked" 'mkdir -p "$data/sessions"; mkfifo "$data/sessions/abc-1"; limited session && [ -p "$data/sessions/abc-1" ]'
+ok "a link to a FIFO in place of the mark: full, not blocked" 'mkdir -p "$data/sessions"; mkfifo "$root/fifo"; ln -s "$root/fifo" "$data/sessions/abc-1"; limited prompt && limited session'
+ok "noclobber: an old mark is updated"        'setold "1 2"; VIA="via=\"env SHELLOPTS=noclobber\""; [ "$(call prompt "$P" "$VIA" | text)" = "$(cat hooks/full.md)" ] && [ "$(mark)" = "$(sum)" ] && [ "$(call prompt "$P" "$VIA" | text)" = "$(cat hooks/reminder.md)" ]'
+ok "noclobber: session updates an old mark"   'setold "1 2"; call session "$S" "via=\"env SHELLOPTS=noclobber\"" >/dev/null; [ "$(mark)" = "$(sum)" ]'
+ok "a mark with another sum and the real size prints full" 'read -r crc size <<<"$(sum)"; [ "$crc" != 1 ] && setold "1 $size"; [ "$(run prompt "$P" | text)" = "$(cat hooks/full.md)" ]'
+ok "a mark with the real sum and another size prints full" 'read -r crc size <<<"$(sum)"; [ "$size" != 1 ] && setold "$crc 1"; [ "$(run prompt "$P" | text)" = "$(cat hooks/full.md)" ]'
 ok "an old checksum and no full text: fallback, mark unchanged" 'setold "1 2"; rm "$root/hooks/full.md"; [ "$(run prompt "$P" | text)" = "$FALLBACK" ] && [ "$(mark)" = "1 2" ]'
 ok "a mark and no full text: fallback, mark unchanged" 'setold "$(sum)"; old=$(mark); rm "$root/hooks/full.md"; [ "$(run prompt "$P" | text)" = "$FALLBACK" ] && [ "$(mark)" = "$old" ]'
 ok "cksum missing: full, no mark"             'nosum "" session && nosum "" prompt && nosum "" prompt'
