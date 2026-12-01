@@ -23,7 +23,7 @@ Each setup answered 12 prompts twice and held one session of 15 messages. That's
 | 3. B beats A on at least nine of 12 prompts | Failed | B won 8, tied 3, and lost 1 |
 | 4. B doesn't lose a fact that C kept | Failed | C kept all 9 facts in at least one run |
 | 5. The long session's last reply has every fact and at least 90% yes | Failed | It lost no fact, and 80% of its answers were yes |
-| 6. A blind read prefers B in four of six pairs | Didn't run | Only four prompts had two replies that lost no fact, and six are needed |
+| 6. A blind read prefers B in four of six pairs | Didn't run | Only four prompts had one reply from A and one from B that lost no fact, and neither of them names its rules, and six are needed |
 
 ## Facts
 
@@ -36,7 +36,7 @@ B lost facts in three of the 12 prompts. Most of the losses dropped the reason f
 
 - The blocked report kept the deadline and dropped that it's the printer's. It did so in both runs.
 - The yes-or-no reply dropped the rule behind the answer, how long it applies, and what was asked but not answered. It did so in both runs.
-- One explanation dropped one sentence of 30 facts.
+- One explanation dropped one sentence.
 
 ## Style
 

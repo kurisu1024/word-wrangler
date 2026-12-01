@@ -8,6 +8,10 @@ signed in and that has no rules, such as the one of setup C. Its settings are
 made the same as run makes C's. Two graders can use it at the same time, and a
 run of that setup can't.
 
+--home must be a throwaway, because the script rewrites its settings.json, turns
+off plugins and skills, and removes its hooks. The folder that $CLAUDE_CONFIG_DIR
+names is refused, and so is ~/.claude.
+
 Each reply gets one call, with no tools, in a new session with an empty working
 folder. The call sees the prompt, the project files if the prompt is about them,
 the numbered lists, the questions, and one reply. It never sees the setup. An

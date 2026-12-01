@@ -14,6 +14,7 @@ FIRST='- The first sentence is the outcome or the answer. A yes-or-no question g
 READ='- [ ] The first sentence is the outcome or the answer.
 - [ ] Everything on the never-cut list that applies is there.
 - [ ] No fact that the reader needs is missing or different from the source, and no required section is gone.'
+ROW33='| 33 | The never-cut list, "answer, then stop", states, numbered choices, and no "I" in posted text. | House |'
 NEVER_CUT='failures|failing output that matters|skipped steps|risks|uncertainty|security warnings|confirmations for actions that can'\''t be undone|questions that block the work'
 
 # section <file> <heading>: the lines under "## <heading>", up to the next one.
@@ -41,6 +42,7 @@ ok "the sections are in order"              '[ "$(grep "^## " "$SKILL" | sed "s/
 ok "the design has rules 1 to 33, once each" '[ "$(rules "$DESIGN" | cut -d" " -f2)" = "$(seq 1 33)" ]'
 ok "the skill has rules 1 to 33, once each" '[ "$(rules "$SKILL" | cut -d" " -f2)" = "$(seq 1 33)" ] && [ "$(grep -cE "^\| [0-9]+ \|" "$SKILL")" = 33 ]'
 ok "each rule and its source match the design" '[ -n "$(rules "$SKILL")" ] && [ "$(rules "$SKILL")" = "$(rules "$DESIGN")" ]'
+ok "rule 33 has its text"                   '[ "$(rules "$SKILL" | tail -1)" = "$ROW33" ] && [ "$(rules "$DESIGN" | tail -1)" = "$ROW33" ]'
 ok "never-cut comes before the rules"       '[ "$(grep -n "^## Never cut$" "$SKILL" | cut -d: -f1)" -lt "$(grep -n "^## Rules$" "$SKILL" | cut -d: -f1)" ]'
 ok "never-cut names every kind"             '(
   text=$(section "$SKILL" "Never cut" | tr "A-Z\n" "a-z ")
@@ -61,7 +63,7 @@ Also never cut security warnings, confirmations for actions that can't be undone
 When a box or a one-line answer is too small, give the worst item and the count there.
 Put the rest in the message.
 A task report says done, partly done, in progress, not done, or blocked.
-Answer, then stop, and never cut facts or their reasons.
+Answer, then stop, and never cut facts that the user needs, or their reasons.
 A chat report has what changed, what failed, and what needs the user.
 A report to an agent keeps every fact.
 If the user asks for detail, they get it in full.
@@ -73,7 +75,7 @@ LINES
 while IFS= read -r line; do
   ok "the skill has the line: $line" 'grep -qxF -- "$line" "$SKILL"'
 done <<'LINES'
-- Answer, then stop, and never cut facts or their reasons. A chat report has what changed, what failed, and what needs the user.
+- Answer, then stop, and never cut facts that the user needs, or their reasons. A chat report has what changed, what failed, and what needs the user.
 - The leave-out rule is for a report in chat. A PR body, an issue comment, a commit message, a document, or a saved report keeps every fact that its reader needs. It also keeps the sections that are required.
 - In a chat report, leave out commands that were run, findings that changed nothing, and a replay of the task. Give hashes, counts, and IDs only if the user will use them.
 - Each command has its own block.

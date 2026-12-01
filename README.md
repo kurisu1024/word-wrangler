@@ -2,7 +2,9 @@
 
 word-wrangler is a Claude Code plugin that makes Claude's replies easier to read once and act on. It adds a short set of wording rules to each session. The rules are adapted from the Google developer documentation style guide.
 
-A reply starts with the outcome. It names who does each action, and it uses plain words. It never drops a failure, a skipped step, a risk, or a question that blocks the work.
+A reply starts with the outcome. It names who does each action, and it uses plain words. It's meant never to drop a failure, a skipped step, a risk, or a question that blocks the work.
+
+The 0.2.0 texts didn't pass the tests, and the texts since then haven't been tested. See [the results](docs/results/evals.md).
 
 The plugin also ships a skill with all the rules and examples. Claude loads it before a PR body, an issue comment, a commit message, a document, or a saved report.
 
@@ -30,7 +32,7 @@ scripts/check
 
 The script runs every executable `tests/*-test` file and exits with 1 if any of them fails. The tests need Bash, Python 3, and `jq`.
 
-To test the rules on real replies, which needs a Claude account and costs money, use `run`, `grade`, and `report` in `scripts/evals`.
+To test the rules on real replies, which needs a Claude account and costs money, use `run`, `grade`, and `report` in `scripts/evals`. The setup or `--home` folder must be a throwaway, because the script rewrites its `settings.json`, turns off plugins and skills, and removes its hooks.
 
 To check one file, run `scripts/count <file>`. It reports long sentences, long paragraphs, semicolons, exclamation points, one-item lists, and words to avoid.
 

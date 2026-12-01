@@ -22,6 +22,8 @@ NAMES = ["%s-%d" % (i, n) for i in IDS for n in (1, 2)] + ["long"]
 KEYS = ["%s/%s" % (s, n) for s in "ABC" for n in NAMES]
 MODELS = {1: "claude-fable-5-2", 2: "claude-sonnet-5-5"}
 QUOTE = "every word of it is invented"      # each reply has it, and it's the quote for each fact that's kept
+THROWAWAY = ("must be a throwaway, because the script rewrites its settings.json, turns off plugins and skills, "
+             "and removes its hooks.")
 BASE = os.path.realpath(tempfile.mkdtemp())
 bad, cases = [], []
 real_popen = subprocess.Popen
@@ -150,6 +152,26 @@ def read_trees():
     lines = subprocess.run(["git", "-C", str(ROOT), "worktree", "list", "--porcelain"], stdout=subprocess.PIPE).stdout.decode().splitlines()
     trees = [pathlib.Path(line[len("worktree "):]) for line in lines if line.startswith("worktree ")]
     return [tree for tree in trees if tree != ROOT]
+
+
+@contextlib.contextmanager
+def other_trees():
+    """The other checkouts of this repo. If it has none, the script gets another repo, which has one."""
+    trees = read_trees()
+    if trees:
+        yield trees
+        return
+    setup_folder = sys.modules["setup_folder"]
+    main, tree = pathlib.Path(BASE) / "main checkout", pathlib.Path(BASE) / "another tree"
+    main.mkdir()
+    for words in (["init", "-q"], ["-c", "user.name=x", "-c", "user.email=x", "commit", "-q", "--allow-empty", "-m", "x"],
+                  ["worktree", "add", "-q", "--detach", str(tree)]):
+        subprocess.run(["git", "-C", str(main)] + words, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    repo, setup_folder.REPO = setup_folder.REPO, main
+    try:
+        yield [tree]
+    finally:
+        setup_folder.REPO = repo
 
 
 def run_cases():

@@ -24,17 +24,24 @@ for f in full reminder subagent; do
 done
 ok "full limits the leave-out line to a chat report" 'grep -qxF -- "- In a chat report, commands that were run, findings that changed nothing, and a replay of the task are left out. Hashes, counts, and IDs appear only if the user will use them." hooks/full.md'
 ok "subagent loads the skill for every kind of text" 'grep -qF "Before writing one, a document, or a saved report, load the word-wrangler:word-wrangler skill if it'"'"'s available." hooks/subagent.md'
-ok "full says answer, then stop"     'grep -qxF -- "- Answer, then stop, and never cut facts or their reasons. A chat report has what changed, what failed, and what needs the user. A report to an agent keeps every fact." hooks/full.md'
-ok "reminder says answer, then stop" 'grep -qxF "Answer, then stop, and never cut facts or their reasons. A report to an agent keeps every fact. Project and user instructions decide content." hooks/reminder.md'
+ok "full says answer, then stop"     'grep -qxF -- "- Answer, then stop, and never cut facts that the user needs, or their reasons. A chat report has what changed, what failed, and what needs the user. A report to an agent keeps every fact." hooks/full.md'
+ok "reminder says answer, then stop" 'grep -qxF "Answer, then stop, and never cut facts that the user needs, or their reasons. A report to an agent keeps every fact. Project and user instructions decide content." hooks/reminder.md'
 ok "no text has a word limit for replies" '(
   n=0
   for f in hooks/*.md skills/word-wrangler/SKILL.md docs/design.md README.md scripts/count; do
     n=$((n + 1)); [ -s "$f" ] || exit 1
     text=$(cat "$f"); [ "$f" != docs/design.md ] || text=$(grep -vxF -e "$KNOWN" "$f")
     if grep -iE "120|word limit|words or fewer" <<<"$text"; then exit 1; fi
+    text=$(sed -e "s/Each sentence has one idea and fewer than 26 words//" -e "s/Keep sentences under 26 words//" <<<"$text")
+    if grep -iE "(at most|under|about|up to|fewer than|no more than|maximum of) [0-9]+ words" <<<"$text"; then exit 1; fi
   done
   [ "$n" = 7 ]
 )'
+ok "the design and the README say that the texts are untested" '
+  grep -qxF -e "- The 0.2.0 texts didn'"'"'t pass the tests (docs/results/evals.md). The texts since then haven'"'"'t been tested." docs/design.md &&
+  grep -qxF "The 0.2.0 texts didn'"'"'t pass the tests, and the texts since then haven'"'"'t been tested. See [the results](docs/results/evals.md)." README.md && [ -f docs/results/evals.md ]'
+ok "the README says that it is meant never to drop anything" 'grep -qF "It'"'"'s meant never to drop a failure" README.md && ! grep -qF "It never drops" README.md'
+ok "the design lists docs/results"    'sed -n "/^## Parts$/,/^### /p" docs/design.md | grep -q "^  docs/results/ "'
 ok "the design says why the limit went" '[ "$(sed -n "/^## Known limits$/,\$p" docs/design.md | grep -cxF -e "$KNOWN")" = 1 ]'
 ok "one step is not numbered"      'grep -qF "Two or more steps are numbered, and so are choices." hooks/full.md && grep -qF "with two or more steps numbered." hooks/reminder.md && grep -qF "Two or more steps are numbered, " hooks/subagent.md'
 ok "subagent says nothing about opening files" '[ -s hooks/subagent.md ] && ! grep -qiw "open\|opens\|opened" hooks/subagent.md'

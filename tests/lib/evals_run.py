@@ -649,9 +649,15 @@ def plugin_states():
     before = index.read_bytes()
     plugin_state(repo)
     ok("reading the state doesn't write to the git index", index.read_bytes() == before)
-    (repo / "secret").write_text("x")
-    (repo / "secret").chmod(0)
-    for name in ("a file that can't be read", "another repo in the repo"):
+    names = ["a file that can't be read", "another repo in the repo"]
+    if os.geteuid() == 0:
+        print("skipped, because root can read every file: " + names.pop(0))
+        (repo / "nested").mkdir()
+        subprocess.run(["git", "init", "-q", str(repo / "nested")], check=True)
+    else:
+        (repo / "secret").write_text("x")
+        (repo / "secret").chmod(0)
+    for name in names:
         try:
             plugin_state(repo)
             refused = False
@@ -888,7 +894,7 @@ def turning_off():
     off = dict(BUILTIN, **{n: False for n in ("one@market", "two@market", "alpha@synced", "beta@synced", "gamma@synced")})
     skills = {"anthropic-skills:docs": "off", "docs": "off", "own": "off", "mine": "off"}
     listed = (["# sets: %s = %s" % (k, json.dumps(FIXED[k])) for k in FIXED]
-              + ["# turns off the plugin: " + n for n in sorted(off)] + ["# turns off the skill: " + n for n in sorted(skills)])
+              + ["# turns off the plugin: " + n for n in sorted(off)] + ["# turns off the skill: " + n for n in sorted(skills)] + ["# removes: hooks"])
     for setup in "ABC":
         one = signed_in(setup)
         path = one.folder(setup) / "settings.json"
@@ -1025,6 +1031,28 @@ def refuses_places():
     (pathlib.Path(BASE) / "to-repo").symlink_to(ROOT)
     refuses("a test home through a link to the repo", "C", home_at(lambda one: pathlib.Path(BASE) / "to-repo" / "no-such"), "repo")
     refuses("--out through a link to the repo", "C", lambda one: setattr(one, "out", pathlib.Path(BASE) / "to-repo" / "no-such"), "repo")
+
+    def config(place, name):
+        """Name a folder in CLAUDE_CONFIG_DIR, and put the test home or --out at another."""
+        def change(one):
+            (one.base / "my config").mkdir()
+            (one.base / "to-config").symlink_to(one.base / "my config")
+            one.env["CLAUDE_CONFIG_DIR"] = str(one.folder("C") if place is None else one.base / place)
+            if name:
+                home_at(lambda one: one.base / name)(one)
+        return change
+
+    refuses("the settings folder that CLAUDE_CONFIG_DIR names", "C", config(None, None), "CLAUDE_CONFIG_DIR")
+    refuses("a test home that CLAUDE_CONFIG_DIR names", "C", config("my config", "my config"), "CLAUDE_CONFIG_DIR")
+    refuses("a test home in the folder that CLAUDE_CONFIG_DIR names", "C", config("my config", "my config/x"), "CLAUDE_CONFIG_DIR")
+    refuses("a test home through a link to that folder", "C", config("my config", "to-config/x"), "CLAUDE_CONFIG_DIR")
+    for value in ("", "/nonexistent/config", None):
+        one = Case()
+        one.env["CLAUDE_CONFIG_DIR"] = str(one.folder("B")) if value is None else value
+        ok("CLAUDE_CONFIG_DIR that's another folder is all right: %s" % value, one.run("C", Claude()) == 0)
+    ok("the docstring says that the folder must be a throwaway",
+       "must be a throwaway, because the script rewrites its settings.json, turns off plugins and skills, and removes its hooks."
+       in " ".join(runner.__doc__.split()))
 
     (pathlib.Path(BASE) / "to-docs").symlink_to(ROOT / "docs")
     refuses("a test home through a link to a folder in the repo", "C", home_at(lambda one: pathlib.Path(BASE) / "to-docs" / "no-such"), "repo")

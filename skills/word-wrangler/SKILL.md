@@ -66,7 +66,7 @@ Each rule names the Google page that it comes from. "House" rules are the plugin
 | 30 | Write dates so that they have one meaning. | [Dates and times](https://developers.google.com/style/dates-times) |
 | 31 | Put a warning in one line before a step that can lose work or can't be undone. | [Notices](https://developers.google.com/style/notices) |
 | 32 | Say "earlier" or "the following", not "above" or "below". | [Word list](https://developers.google.com/style/word-list) |
-| 33 | Never-cut list, answer, then stop, states, numbered choices, and no "I" in posted text. | House |
+| 33 | The never-cut list, "answer, then stop", states, numbered choices, and no "I" in posted text. | House |
 
 Rules 9 and 13 are advice in Google's guide. For rule 9, make clear who acts. A passive verb isn't an error by itself.
 
@@ -75,7 +75,7 @@ Rules 9 and 13 are advice in Google's guide. For rule 9, make clear who acts. A 
 These rules expand rule 33:
 
 - A task report says done, partly done, in progress, not done, or blocked.
-- Answer, then stop, and never cut facts or their reasons. A chat report has what changed, what failed, and what needs the user.
+- Answer, then stop, and never cut facts that the user needs, or their reasons. A chat report has what changed, what failed, and what needs the user.
 - A report to an agent keeps every fact.
 - If the user asks for detail, they get it in full.
 - In a chat report, leave out commands that were run, findings that changed nothing, and a replay of the task. Give hashes, counts, and IDs only if the user will use them.

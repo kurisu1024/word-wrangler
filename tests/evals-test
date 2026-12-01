@@ -10,7 +10,7 @@ ok() { if ! eval "$2" >/dev/null 2>&1; then echo "FAIL $1"; bad=1; fi; }
 
 base=$(mktemp -d)
 trap 'rm -rf "$base"' EXIT
-unset PLAIN_OUTPUT_RULES PLAIN_OUTPUT_HOOK
+unset PLAIN_OUTPUT_RULES PLAIN_OUTPUT_HOOK CLAUDE_CONFIG_DIR
 export WORD_WRANGLER_TEST_HOME="$base/home"
 EVALS=skills/word-wrangler/evals/evals.json
 FILES=skills/word-wrangler/evals/files
@@ -54,6 +54,8 @@ python3 -B tests/lib/evals_prompts.py || bad=1
 
 # The commands.
 ok "--dry-run exits 0 for each setup, with no variable set" '[ "$(cat "$base"/dry-?.status | tr -d "\n")" = 000 ]'
+ok "--dry-run says that the hooks go"        '(for s in A B C; do dry $s | grep -qx "# removes: hooks" || exit 1; done)'
+ok "the README says that the folder must be a throwaway" 'grep -qF "The setup or --home folder must be a throwaway, because the script rewrites its \`settings.json\`, turns off plugins and skills, and removes its hooks." <(sed "s/\`--home\`/--home/" README.md)'
 ok "--dry-run makes no file and no folder"   '[ ! -e "$base/out" ] && [ ! -e "$base/home" ] && [ -s "$base/dry-A" ]'
 ok "each setup has its own settings folder"  'dry A | grep -q "CLAUDE_CONFIG_DIR=.*/A " && dry B | grep -q "CLAUDE_CONFIG_DIR=.*/B " && dry C | grep -q "CLAUDE_CONFIG_DIR=.*/C "'
 ok "the settings folders are under WORD_WRANGLER_TEST_HOME" '[ "$(dry A | grep -c "CLAUDE_CONFIG_DIR=$base/home/A ")" = 39 ]'
@@ -77,7 +79,7 @@ ok "every run names the test model"          'dry B | grep -q "claude -p" && [ "
 ok "24 replies and 15 long messages per setup" '[ "$(dry B | grep -c "claude -p")" = 39 ]'
 ok "posted-text prompts allow only the Skill tool" 'dry B | grep "pr-body" | grep -q -- "--tools Skill"'
 ok "a setup other than A, B, and C is refused" 'scripts/evals/run --setup D --out "$base/out" --dry-run 2> "$base/err"; [ "$?" = 2 ] && grep -q "invalid choice" "$base/err"'
-ok "the rules of setup A aren't in the repo" '[ -s scripts/evals/run ] && ! git ls-files -co --exclude-standard | grep -q "plain-output"'
+ok "the rules of setup A aren't in the repo" 'files=$(git ls-files -co --exclude-standard) && [ -n "$files" ] && ! grep -q "plain-output" <<<"$files"'
 python3 -B tests/lib/evals_run.py || bad=1
 
 # The graders and the report.

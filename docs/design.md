@@ -39,6 +39,7 @@ word-wrangler/
   scripts/evals/report              prints what the pass rules say, and makes the pairs for the blind read
   tests/                            bash tests
   docs/design.md                    this design
+  docs/results/                     what the live checks and the evals found
 ```
 
 ### How the rules arrive
@@ -77,7 +78,7 @@ Skills keep their structure, such as required sections. These rules decide wordi
 Shape
 - The first sentence is the outcome or the answer. A yes-or-no question gets yes or no first.
 - A task report says done, partly done, in progress, not done, or blocked.
-- Answer, then stop, and never cut facts or their reasons. A chat report has what changed, what failed, and what needs the user. A report to an agent keeps every fact.
+- Answer, then stop, and never cut facts that the user needs, or their reasons. A chat report has what changed, what failed, and what needs the user. A report to an agent keeps every fact.
 - Everything that the user must do is in one place. Two or more steps are numbered, and so are choices. Each command has its own block.
 - One recommendation and one reason. Another option only if the choice is close.
 - In a chat report, commands that were run, findings that changed nothing, and a replay of the task are left out. Hashes, counts, and IDs appear only if the user will use them.
@@ -103,7 +104,7 @@ WORD-WRANGLER reminder. The user reads each reply once, while doing other work. 
 
 Everything the user must do is in one place, with two or more steps numbered. Failures, skipped steps, risks, and uncertainty are never cut, even from a short box. Words are plain and literal, and names are explained or left out.
 
-Answer, then stop, and never cut facts or their reasons. A report to an agent keeps every fact. Project and user instructions decide content.
+Answer, then stop, and never cut facts that the user needs, or their reasons. A report to an agent keeps every fact. Project and user instructions decide content.
 ```
 
 ### Text of `hooks/subagent.md`
@@ -158,7 +159,7 @@ Each rule names the Google page that it comes from. "House" rules are the plugin
 | 30 | Write dates so that they have one meaning. | [Dates and times](https://developers.google.com/style/dates-times) |
 | 31 | Put a warning in one line before a step that can lose work or can't be undone. | [Notices](https://developers.google.com/style/notices) |
 | 32 | Say "earlier" or "the following", not "above" or "below". | [Word list](https://developers.google.com/style/word-list) |
-| 33 | Never-cut list, answer, then stop, states, numbered choices, and no "I" in posted text. | House |
+| 33 | The never-cut list, "answer, then stop", states, numbered choices, and no "I" in posted text. | House |
 
 Rules 9 and 13 are advice in Google's guide. The evidence for a blanket ban on passive voice is weak. The skill says "make clear who acts", and the tests don't grade passives.
 
@@ -354,6 +355,7 @@ Where the graders disagree on a fact or a claim, the user settles it. Until then
 
 - The evals' prompts are invented, and each runs only twice, so a small difference can be chance. The graders are models too.
 - The blind read covers no posted text.
+- The 0.2.0 texts didn't pass the tests (docs/results/evals.md). The texts since then haven't been tested.
 - The rules are text that Claude reads, so a reply can break one.
 - The live check ran only in headless sessions.
 - If no mark can be saved, or `cksum` isn't available or fails, every message gets the full rules.

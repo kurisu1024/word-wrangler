@@ -712,18 +712,47 @@ def refusals():
         refuses("TMPDIR in the repo", lambda one: one.env.update(TMPDIR=str(place)), "repo")
     (pathlib.Path(BASE) / "to-repo").symlink_to(ROOT)
     refuses("--out through a link to the repo", lambda one: setattr(one, "out", pathlib.Path(BASE) / "to-repo" / "x"), "repo")
-    for tree in f.read_trees():
-        refuses("--out in another checkout of the repo", lambda one: setattr(one, "out", tree / "x"), "repo")
+    with f.other_trees() as trees:
+        for tree in trees:
+            refuses("--out in another checkout of the repo", lambda one: setattr(one, "out", tree / "x"), "repo")
+            refuses("--home in another checkout of the repo", lambda one: setattr(one, "home", tree / "x"), "repo")
+        ok("there's another checkout of the repo to refuse", trees)
     ok("nothing is made in the repo", f.git_status() == before and not (ROOT / "no-such").exists())
 
-    def claude_folder(name):
+    def claude_folder(name, inner="x"):
         def change(one):
             (one.base / ".claude" / "x").mkdir(parents=True)
-            setattr(one, name, one.base / ".claude" / "x")
+            setattr(one, name, one.base / ".claude" / inner)
         return change
 
     refuses("--out in ~/.claude", claude_folder("out"), ".claude")
     refuses("--home in ~/.claude", claude_folder("home"), ".claude")
+    refuses("--home that's ~/.claude", claude_folder("home", ""), ".claude")
+
+    def config(place):
+        def change(one):
+            (one.base / "my config").mkdir()
+            (one.base / "to-config").symlink_to(one.base / "my config")
+            one.env["CLAUDE_CONFIG_DIR"] = str(place(one))
+        return change
+
+    def home_in(name):
+        def change(one):
+            config(lambda one: one.base / "my config")(one)
+            (one.base / "my config" / "x").mkdir()
+            one.home = one.base / name
+        return change
+
+    refuses("--home that CLAUDE_CONFIG_DIR names", config(lambda one: one.home), "CLAUDE_CONFIG_DIR")
+    refuses("--home in the folder that CLAUDE_CONFIG_DIR names", home_in("my config/x"), "CLAUDE_CONFIG_DIR")
+    refuses("--home through a link to that folder", home_in("to-config/x"), "CLAUDE_CONFIG_DIR")
+    refuses("--home when CLAUDE_CONFIG_DIR starts with ~", config(lambda one: "~/" + str(one.home.relative_to(one.base))), "CLAUDE_CONFIG_DIR")
+    one = one_of()
+    one.env["CLAUDE_CONFIG_DIR"] = str(one.base / "another config")
+    ok("another folder in CLAUDE_CONFIG_DIR is all right", one.run(Grader()) == 0)
+    one = one_of()
+    one.env["CLAUDE_CONFIG_DIR"] = ""
+    ok("an empty CLAUDE_CONFIG_DIR is all right", one.run(Grader()) == 0)
     refuses("--out in the test home", lambda one: setattr(one, "out", one.base / "test home" / "x"), "test home")
     refuses("--out that's the replies", lambda one: setattr(one, "out", one.replies), "--replies")
     refuses("--out in the replies", lambda one: setattr(one, "out", one.replies / "x"), "--replies")
@@ -806,6 +835,8 @@ def dry_run():
     ok("--dry-run prints each command", len(lines) == 75 and all("--model claude-sonnet-5-5" in line and "--tools ''" in line for line in lines)
        and lines[0].endswith("# A/end-report-1"))
     ok("--dry-run prints the settings that it would write", "# sets: outputStyle" in one.text)
+    ok("--dry-run says that the hooks go", "# removes: hooks" in one.text.splitlines())
+    ok("the docstring says that the folder must be a throwaway", f.THROWAWAY in " ".join(grade.__doc__.split()))
     one = Case(own=True)
     one.edit_reply("B/steps-1", status="failed", reply="")
     one.run(never, 1, "--dry-run")

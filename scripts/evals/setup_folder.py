@@ -72,6 +72,9 @@ def check_place(path, what):
             raise Refused("%s is in this repo, which is public: %s" % (what, path))
     if inside(path, pathlib.Path(os.path.expanduser("~/.claude"))):
         raise Refused("%s is in ~/.claude, which the evals never change: %s" % (what, path))
+    config = os.environ.get("CLAUDE_CONFIG_DIR")
+    if config and inside(path, pathlib.Path(os.path.abspath(os.path.expanduser(config)))):
+        raise Refused("%s is in the folder that CLAUDE_CONFIG_DIR names, which the evals never change: %s" % (what, path))
 
 
 def check_out_place(out):
@@ -232,6 +235,7 @@ class SetupFolder:
             print("# turns off the plugin: %s" % name)
         for name in self.settings["skillOverrides"]:
             print("# turns off the skill: %s" % name)
+        print("# removes: hooks")
 
     @contextlib.contextmanager
     def locked(self, shared=False):

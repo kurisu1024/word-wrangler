@@ -771,7 +771,11 @@ def refuses(name, word, change):
 @case
 def refusals():
     before = f.git_status()
-    for place in (ROOT, ROOT / "docs", ROOT / "no-such" / "x", *(tree / "x" for tree in f.read_trees())):
+    with f.other_trees() as trees:
+        for tree in trees:
+            refuses("--out in another checkout of the repo", "repo", lambda one: setattr(one, "out", tree / "x"))
+        ok("there's another checkout of the repo to refuse", trees)
+    for place in (ROOT, ROOT / "docs", ROOT / "no-such" / "x"):
         refuses("--out in the repo: %s" % place.name, "repo", lambda one: setattr(one, "out", place))
     (pathlib.Path(BASE) / "to-repo").symlink_to(ROOT)
     refuses("--out through a link to the repo", "repo", lambda one: setattr(one, "out", pathlib.Path(BASE) / "to-repo" / "x"))

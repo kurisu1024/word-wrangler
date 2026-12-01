@@ -9,6 +9,10 @@ what's in each setup, and claude_call.py for the command. Each of the 12 prompts
 runs twice, in a new session with an empty working folder, and the long session
 runs once.
 
+The settings folder must be a throwaway, because the script rewrites its
+settings.json, turns off plugins and skills, and removes its hooks. The folder
+that $CLAUDE_CONFIG_DIR names is refused, and so is ~/.claude.
+
 The results are <out>/<setup>/<prompt id>-<1|2>.json and long.json. Beside the
 folder, <setup>-manifest.json has the versions, and <setup>-calls.jsonl has a
 line for each call, with its cost. <out> and the test home can't be in this repo.
