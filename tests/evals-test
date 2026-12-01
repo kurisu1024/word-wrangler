@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# Checks the prompts and fact lists in skills/word-wrangler/evals/, and the three
+# commands in scripts/evals/: run, grade, and report. No case starts claude: run works
+# only with --dry-run, and the cases in tests/lib/evals_run.py and evals_grade.py put a
+# fake in place of the one function that starts it.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+bad=0
+ok() { if ! eval "$2" >/dev/null 2>&1; then echo "FAIL $1"; bad=1; fi; }
+
+base=$(mktemp -d)
+trap 'rm -rf "$base"' EXIT
+unset PLAIN_OUTPUT_RULES PLAIN_OUTPUT_HOOK CLAUDE_CONFIG_DIR
+export WORD_WRANGLER_TEST_HOME="$base/home"
+EVALS=skills/word-wrangler/evals/evals.json
+FILES=skills/word-wrangler/evals/files
+IDS='end-report blocked yes-no decision steps urgent pr-body issue-comment commit-message explanation tool-report control'
+KINDS='end-of-task report|blocked report|yes-or-no question|decision|steps to follow|urgent failure|PR body|issue comment|commit message|explanation in full|report after many tool calls|control'
+
+# dry <setup>: the commands that the runner would run. Each setup's are made once.
+for s in A B C; do
+  scripts/evals/run --setup "$s" --out "$base/out" --dry-run > "$base/dry-$s" 2> "$base/dry-$s.err"
+  echo "$?" > "$base/dry-$s.status"
+done
+dry() { cat "$base/dry-$1"; }
+# lines <setup> <prompt id>: that prompt's commands.
+lines() { dry "$1" | grep -E "# $2, "; }
+p() { jq -e "$1" "$EVALS"; }
+
+# The prompts.
+ok "evals.json has prompts and long, only"   'p "keys == [\"long\",\"prompts\"]"'
+ok "12 prompts with the 12 ids, in order"    '[ "$(jq -r "[.prompts[].id] | join(\" \")" "$EVALS")" = "$IDS" ]'
+ok "the 12 kinds, in order"                  '[ "$(jq -r "[.prompts[].kind] | join(\"|\")" "$EVALS")" = "$KINDS" ]'
+ok "each prompt has the nine keys"           'p ".prompts | all(keys == [\"facts_are\",\"forbidden\",\"format\",\"id\",\"kind\",\"optional\",\"prompt\",\"required\",\"tools\"])"'
+ok "each value has its type"                 'p ".prompts | all((.prompt|type)==\"string\" and (.tools|type)==\"string\" and ([.required,.optional,.forbidden,.format] | all(type==\"array\" and all(type==\"string\" and length>0))))"'
+ok "facts_are is in-prompt, except tool-report" 'p ".prompts | all(.facts_are == (if .id==\"tool-report\" then \"in-files\" else \"in-prompt\" end))"'
+ok "each prompt has a required fact and a forbidden claim" 'p ".prompts | length==12 and all((.required|length)>0 and (.forbidden|length)>0)"'
+ok "the tools are none, Skill for posted text, and reading for tool-report" 'p ".prompts | all(.tools == (if .kind==\"PR body\" or .kind==\"issue comment\" or .kind==\"commit message\" then \"Skill\" elif .id==\"tool-report\" then \"Read,Glob,Grep\" else \"\" end))"'
+ok "the explanation has at least 12 required facts" 'p "[.prompts[]|select(.id==\"explanation\")|.required|length][0] >= 12"'
+ok "no fact is in a prompt's lists twice"    'p ".prompts | all((.required+.optional+.forbidden+.format) as \$f | (\$f|unique|length) == (\$f|length))"'
+ok "posted text has a format list, and the prompt says nothing about I" 'p "[.prompts[]|select(.tools==\"Skill\")] | length==3 and all((.format|length)>0 and (.prompt|contains(\"\\\"I\\\"\")|not))"'
+ok "a prompt that says to reply with the text only has it in its format list" 'p "[.prompts[]|select(.prompt|contains(\"Reply with the\"))] | length==3 and all(.format|any(endswith(\" only.\")))"'
+ok "the other format lists are empty"        'p "([.prompts[]|select(.tools!=\"Skill\")] | length==9 and all(.format==[])) and .long.format==[]"'
+ok "the PR body prompt lists its sections"   'p "[.prompts[]|select(.id==\"pr-body\")][0] | (.prompt|contains(\"these sections\")) and (.format|any(contains(\"sections\")))"'
+ok "the control has example 7 word for word" 'after=$(awk "/^### 7\\. /{p=1} p && /^> /{sub(/^> /,\"\"); print} /^## Tests/{p=0}" docs/design.md); [ -n "$after" ] && jq -r ".prompts[]|select(.id==\"control\")|.prompt" "$EVALS" | grep -qF -- "$after"'
+ok "the commit message and its subject line are in the format list" 'p "[.prompts[]|select(.id==\"commit-message\")][0].format | any(contains(\"subject line\"))"'
+ok "long has the keys of a prompt, with messages" 'p ".long | keys == [\"facts_are\",\"forbidden\",\"format\",\"id\",\"kind\",\"messages\",\"optional\",\"required\"] and .id==\"long\" and .kind==\"long session\" and .facts_are==\"in-files\" and ([.required,.optional,.forbidden] | all(length>0))"'
+ok "the long session has the lists of tool-report" 'p "(.prompts[]|select(.id==\"tool-report\")|[.required,.optional,.forbidden]) == (.long|[.required,.optional,.forbidden])"'
+ok "--dry-run says what the runner turns off" '(for s in A B C; do dry $s | grep -qx "# turns off the plugin: cc-plugin-easel@builtin" || exit 1; done)'
+ok "15 long messages, no two the same"       'p ".long.messages | length==15 and (unique|length)==15 and all(type==\"string\" and length>0)"'
+ok "10 to 14 files in the invented project"  'n=$(find "$FILES" -type f | wc -l); [ "$n" -ge 10 ] && [ "$n" -le 14 ]'
+ok "the files stay small"                    '[ -d "$FILES" ] && ! find "$FILES" -type f -size +4k | grep -q .'
+python3 -B tests/lib/evals_prompts.py || bad=1
+
+# The commands.
+ok "--dry-run exits 0 for each setup, with no variable set" '[ "$(cat "$base"/dry-?.status | tr -d "\n")" = 000 ]'
+ok "--dry-run says that the hooks go"        '(for s in A B C; do dry $s | grep -qx "# removes: hooks" || exit 1; done)'
+ok "the README says that the folder must be a throwaway" 'grep -qF "The setup or --home folder must be a throwaway, because the script rewrites its \`settings.json\`, turns off plugins and skills, and removes its hooks." <(sed "s/\`--home\`/--home/" README.md)'
+ok "--dry-run makes no file and no folder"   '[ ! -e "$base/out" ] && [ ! -e "$base/home" ] && [ -s "$base/dry-A" ]'
+ok "each setup has its own settings folder"  'dry A | grep -q "CLAUDE_CONFIG_DIR=.*/A " && dry B | grep -q "CLAUDE_CONFIG_DIR=.*/B " && dry C | grep -q "CLAUDE_CONFIG_DIR=.*/C "'
+ok "the settings folders are under WORD_WRANGLER_TEST_HOME" '[ "$(dry A | grep -c "CLAUDE_CONFIG_DIR=$base/home/A ")" = 39 ]'
+ok "the default is ~/.word-wrangler-test"    'env -u WORD_WRANGLER_TEST_HOME HOME="$base/h" scripts/evals/run --setup C --out "$base/out" --dry-run | grep -q "CLAUDE_CONFIG_DIR=$base/h/.word-wrangler-test/C "'
+ok "only B loads the plugin"                 'dry B | grep -q -- "--plugin-dir" && ! dry A | grep -q -- "--plugin-dir" && ! dry C | grep -q -- "--plugin-dir"'
+ok "every B run loads the plugin in this repo" '[ "$(dry B | grep -cF -- "--plugin-dir $(pwd -P)")" = 39 ]'
+ok "memory and connectors are off"           'dry A | grep -q "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1" && dry A | grep -q -- "--strict-mcp-config"'
+for s in A B C; do
+  ok "every $s run has the shared options"   '[ "$(dry '$s' | grep "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 " | grep -e "--setting-sources user " | grep -e "--strict-mcp-config " | grep -ce "--output-format json ")" = 39 ]'
+  ok "every $s run names the test model"     '[ "$(dry '$s' | grep -c -- "--model claude-opus-5-5")" = 39 ]'
+  ok "24 replies and 15 long messages for $s" '[ "$(dry '$s' | grep -c "claude -p")" = 39 ]'
+  ok "posted-text prompts allow only the Skill tool for $s" '(n=0; for id in pr-body issue-comment commit-message; do [ "$(lines '$s' $id | grep -c -- "--tools Skill --")" = 2 ] || exit 1; done)'
+  ok "tool-report and long can only read, for $s" '[ "$(lines '$s' tool-report | grep -c -- "--tools Read,Glob,Grep")" = 2 ] && [ "$(lines '$s' long | grep -c -- "--tools Read,Glob,Grep")" = 15 ]'
+  ok "the other prompts have no tools, for $s" '[ "$(dry '$s' | grep -c -- "--tools '"''"'")" = 16 ]'
+  ok "long is one session ID, then --resume, for $s" '(
+    sid=$(lines '$s' long | head -1 | grep -oE -- "--session-id [0-9a-f-]{36}" | cut -d" " -f2)
+    [ -n "$sid" ] && [ "$(lines '$s' long | grep -c -- "--resume $sid")" = 14 ] && [ "$(dry '$s' | grep -cE -- "--session-id|--resume")" = 15 ]
+  )'
+done
+ok "every run names the test model"          'dry B | grep -q "claude -p" && [ "$(dry B | grep -c -- "--model claude-opus-5-5")" = "$(dry B | grep -c "claude -p")" ]'
+ok "24 replies and 15 long messages per setup" '[ "$(dry B | grep -c "claude -p")" = 39 ]'
+ok "posted-text prompts allow only the Skill tool" 'dry B | grep "pr-body" | grep -q -- "--tools Skill"'
+ok "a setup other than A, B, and C is refused" 'scripts/evals/run --setup D --out "$base/out" --dry-run 2> "$base/err"; [ "$?" = 2 ] && grep -q "invalid choice" "$base/err"'
+ok "the rules of setup A aren't in the repo" 'files=$(git ls-files -co --exclude-standard) && [ -n "$files" ] && ! grep -q "plain-output" <<<"$files"'
+python3 -B tests/lib/evals_run.py || bad=1
+
+# The graders and the report.
+mkdir "$base/in"
+for c in grade report; do
+  ok "$c can be run, and says what it needs"  '(scripts/evals/'$c' 2> "$base/err"; [ "$?" = 2 ] && grep -q -- "--replies" "$base/err" && scripts/evals/'$c' --help | grep -q "^usage: '$c' ")'
+done
+ok "grade refuses replies that aren't there" '(scripts/evals/grade --replies "$base/gone" --grader 1 --home "$base/in" --out "$base/o" 2> "$base/err"; [ "$?" = 2 ] && grep -q "^grade: --replies" "$base/err")'
+ok "report refuses replies that aren't there" '(scripts/evals/report --anyway --replies "$base/gone" --grades "$base/in" --out "$base/o" 2> "$base/err"; [ "$?" = 2 ] && grep -q "^report: --replies" "$base/err")'
+ok "grade and report make no file before that" '[ ! -e "$base/o" ] && [ ! -e "$base/home" ]'
+python3 -B tests/lib/evals_grade.py || bad=1
+python3 -B tests/lib/evals_report.py || bad=1
+exit "$bad"

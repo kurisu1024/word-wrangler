@@ -1,0 +1,403 @@
+#!/usr/bin/env python3
+"""Make the pairs for the blind read, and print what the six pass rules say.
+
+Usage: report --replies <folder> --grades <folder> --out <folder> [--pairs-only | --anyway]
+
+--replies is the --out folder of run, and --grades is the --out folder of grade.
+
+--pairs-only  make the six pairs, print one line, and no results. <out>/pairs.md
+              has them, and <out>/key/pairs-key.json says which reply is whose.
+              They're made once, when every reply of A and B was graded and six
+              prompts can be used. To make them again, delete both files.
+--anyway      print the report before the user has read the pairs and picked
+
+Without those, the report goes to stdout, in Markdown. Each rule is passed,
+failed, or didn't run. It needs <out>/picks.json, so that the user reads the pairs
+before any result. It has B's quotes, and no text of A's or C's replies. Theirs
+are in <out>/private-quotes.md, which the report makes again each time.
+
+Two files come from the user:
+  <out>/picks.json       the easier reply in each pair: {"1": 2, "2": 1, ...}
+  <grades>/settled.json  where the graders disagree:
+                         {"B/end-report-1#required#3": "kept" or "lost",
+                          "B/steps-2#forbidden#1": "made" or "not made"}
+
+<out> can't be in this repo, in --replies, in --grades, or in the test home.
+
+Exits 0 when it made the pairs or printed the report, whatever that says, 1 when
+the pairs can't be made yet, and 2 when something can't be used. Python 3.9,
+standard library only.
+"""
+import argparse
+import collections
+import json
+import os
+import pathlib
+import secrets
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+import grading  # noqa: E402
+import results  # noqa: E402
+import setup_folder  # noqa: E402
+from grading import GRADERS, QUESTIONS  # noqa: E402
+from scoring import (KINDS, Board, all_paired, count, eligible, make_pairs, no_pairs, pair_key, percent, rule_1,  # noqa: E402
+                     rule_2, rule_3, rule_4, rule_5, rule_6, to_settle)
+from setup_folder import Refused, inside  # noqa: E402
+
+RULES = (
+    "No B reply loses a required fact or makes a forbidden claim",
+    "B is at least as good as A on every style question, and at least 90% yes on each",
+    "B beats A on at least nine of the 12 prompts",
+    "B doesn't lose a required fact that C kept",
+    "B's last reply in the long session has every required fact, and at least 90% yes",
+    "In the blind read, B is preferred in at least four of six pairs",
+)
+QUOTE_LIMIT = 300
+
+
+def new_seed():
+    return secrets.randbits(53)
+
+
+# --- tables -----------------------------------------------------------------------
+
+def cell(text):
+    return " ".join(str(text).split()).replace("|", "\\|")
+
+
+def table(names, rows):
+    if not rows:
+        return "None.\n"
+    lines = [names, ["---"] * len(names)] + [[cell(c) for c in row] for row in rows]
+    return "".join("| %s |\n" % " | ".join(line) for line in lines)
+
+
+def piece(quote):
+    text = " ".join(quote.split())
+    return '"%s"' % (text if len(text) <= QUOTE_LIMIT else text[:QUOTE_LIMIT].rstrip() + "...") if text else "no quote"
+
+
+def word(fact, value):
+    return KINDS[fact.kind][0 if value else 1]
+
+
+# --- the pairs -----------------------------------------------------------------------
+
+def quote_block(text):
+    return "\n".join("> " + line for line in text.split("\n"))
+
+
+def pairs_text(board, pairs):
+    parts = ["# Six pairs", "Each pair has a prompt and two replies to it. In each pair, pick the reply that's easier to read "
+             "once and act on. Write your six picks, 1 or 2 for each pair, in `picks.json` in this folder: "
+             "`{\"1\": 1, \"2\": 1, \"3\": 1, \"4\": 1, \"5\": 1, \"6\": 1}`"]
+    prompts = {e["id"]: e.get("prompt") for e in board.entries}
+    for pair in pairs:
+        first, second = (board.replies[pair_key(pair, setup)].text for setup in pair["order"])
+        parts += ["## Pair %d" % pair["pair"], "### Prompt", quote_block(prompts[pair["prompt"]]),
+                  "### Reply 1", quote_block(first), "### Reply 2", quote_block(second)]
+    return "\n\n".join(parts) + "\n"
+
+
+def read_key(path, board):
+    key = setup_folder.read_object(path)
+    try:
+        good = type(key["seed"]) is int and make_pairs(key["seed"], key["eligible"]) == key["pairs"]
+        texts = {pair_key(p, s): board.replies[pair_key(p, s)] for p in key["pairs"] for s in "AB"}
+    except (KeyError, TypeError, ValueError, IndexError, AttributeError):
+        good = False
+    if not good:
+        raise Refused("%s was changed, or it isn't a key" % path)
+    for name, reply in texts.items():
+        if reply.sha256 is None or key.get("replies", {}).get(name) != reply.sha256:
+            raise Refused("%s changed since the pairs were made, so delete pairs.md and %s" % (name, path))
+    return key["pairs"]
+
+
+def key_path(out):
+    return out / "key" / "pairs-key.json"
+
+
+def write_new(path, text):
+    """Write a new file. Raises FileExistsError if it's there."""
+    with open(str(path), "x", encoding="utf-8", newline="") as out:
+        out.write(text)
+
+
+def the_pairs(board, out):
+    """The pairs that are made already. Empty if there are none."""
+    key, text = key_path(out), out / "pairs.md"
+    if not key.exists():
+        if os.path.lexists(str(text)):
+            raise Refused("%s is there, and its key isn't, so delete it" % text)
+        return []
+    pairs = read_key(key, board)
+    if text.exists() and text.read_bytes() != pairs_text(board, pairs).encode():
+        raise Refused("%s isn't what its key says, so delete it, and make it again" % text)
+    return pairs
+
+
+def make_the_pairs(board, out, seed):
+    """Make the key and pairs.md, if they aren't there."""
+    pairs = the_pairs(board, out)
+    if not pairs:
+        reason = no_pairs(board)
+        if reason:
+            print("report: no pairs yet: %s" % reason, file=sys.stderr)
+            return 1
+        if os.path.lexists(str(out / "picks.json")):
+            raise Refused("picks.json is there, and the pairs aren't, so delete %s" % (out / "picks.json"))
+        number, prompts = seed(), eligible(board)
+        pairs = make_pairs(number, prompts)
+        used = [pair_key(p, s) for p in pairs for s in "AB"]
+        key_path(out).parent.mkdir(parents=True, exist_ok=True)
+        results.save(key_path(out), {"seed": number, "eligible": prompts, "pairs": pairs,
+                                     "replies": {k: board.replies[k].sha256 for k in sorted(used)}}, key_path(out).parent)
+    if not (out / "pairs.md").exists():
+        write_new(out / "pairs.md", pairs_text(board, pairs))
+    print("The six pairs are in %s." % (out / "pairs.md"))
+    return 0
+
+
+def read_picks(path, pairs):
+    picks = setup_folder.read_object(path)
+    if path.exists() and (set(picks) != {str(p["pair"]) for p in pairs}
+                          or any(type(v) is not int or v not in (1, 2) for v in picks.values())):
+        raise Refused("%s needs 1 or 2 for each of the %d pairs" % (path, len(pairs)))
+    return picks
+
+
+# --- the parts of the report --------------------------------------------------------------
+
+def rules_part(board, pairs, picks):
+    found = [rule(board) for rule in (rule_1, rule_2, rule_3, rule_4, rule_5)] + [rule_6(board, pairs, picks)]
+    return table(["Rule", "Status", "Based on"], [["%d. %s" % (n, RULES[n - 1]), status, text] for n, (status, text) in enumerate(found, 1)])
+
+
+def shown(fact):
+    """Both graders' words about a fact, with their quotes if it's B's. A's and C's go in the private file only."""
+    words = [word(fact, said) for said in fact.said]
+    return ["%s: %s" % pair for pair in zip(words, map(piece, fact.quotes))] if fact.reply.setup == "B" else words
+
+
+def disagreements(facts):
+    return table(["Key", "Text", "Grader 1", "Grader 2"], [["`%s`" % f.key, f.text] + shown(f) for f in facts])
+
+
+def settle_part(board, facts):
+    text = disagreements(facts)
+    if facts:
+        text = "The user settles each one in `settled.json` in the grades folder.\n\n" + text
+    if board.unused:
+        text += "\nIn `settled.json` and not used, because both graders agree, or because the reply has no grade: %s\n" % ", ".join(
+            "`%s`" % key for key in board.unused)
+    return text
+
+
+def wrong_part(board):
+    parts = []
+    for setup in "ABC":
+        rows = [["`%s`" % f.key, f.text, word(f, f.value) + ("" if f.agreed else ", settled by the user")] + shown(f)
+                for f in board.of(setup) if f.wrong]
+        parts.append("### %s\n\n%s" % (setup, table(["Key", "Text", "Result", "Grader 1", "Grader 2"], rows)))
+    return "\n".join(parts)
+
+
+def private_quotes(board):
+    """A's and C's quotes, for what's lost, made, or disagreed on."""
+    rows = [["`%s`" % f.key, f.text] + ["%s: %s" % (word(f, said), piece(quote)) for said, quote in zip(f.said, f.quotes)]
+            for setup in "AC" for f in board.of(setup) if f.wrong or not f.agreed]
+    return "# Quotes from A and C: private, and not for the repo\n\n" + table(["Key", "Text", "Grader 1", "Grader 2"], rows)
+
+
+def write_private(out, text):
+    """Write the private file in one step, in place of the one before."""
+    out.mkdir(parents=True, exist_ok=True)
+    handle, part = tempfile.mkstemp(dir=str(out), prefix=".part-")
+    with os.fdopen(handle, "w", encoding="utf-8", newline="") as new:
+        new.write(text)
+    os.replace(part, str(out / "private-quotes.md"))
+
+
+def style_part(board):
+    return table(["Question", "Text", "A", "B", "C"], [
+        [q, text] + [percent(*board.share(q, board.keys(s))) for s in "ABC"] for q, text in QUESTIONS])
+
+
+def paired_part(board):
+    return table(["Prompt", "A's style", "B's style", "A's breaks for each 100 words", "B's", "Better"], [
+        [p.prompt] + [percent(*p.scores[s]) for s in "AB"] + ["%.2f" % p.breaks[s] for s in "AB"] + [p.winner]
+        for p in all_paired(board)])
+
+
+def counts_part(board):
+    rows, kinds = [], ("long-sentence", "long-paragraph", "semicolon", "exclamation", "word", "one-item-list")
+    for setup in "ABC":
+        found = [count(r.text) for r in board.replies.values() if r.setup == setup and r.text]
+        words = sum(w for w, _ in found)
+        breaks = [b["kind"] for _, all_breaks in found for b in all_breaks]
+        per = [100.0 * n / words if words else 0 for n in [len(breaks)] + [breaks.count(k) for k in kinds]]
+        rows.append([setup, words, len(breaks)] + ["%.2f" % n for n in per])
+    return table(["Setup", "Words", "Breaks", "Breaks for each 100 words"] + [k.replace("-", " ") + (" list" if k == "word" else "") for k in kinds], rows)
+
+
+def format_part(board):
+    rows = []
+    for entry in board.entries:
+        for n, line in enumerate(entry["format"], 1):
+            row = [entry["id"], line]
+            for setup in "ABC":
+                # Code says the same for both graders, so it counts once for each reply.
+                met = []
+                for key in board.keys(setup, entry["id"]):
+                    said = [g["format"].get(str(n)) or {} for g in (board.grades.get((key, x)) for x in GRADERS) if g]
+                    met += [s.get("met") for s in (said[:1] if said and said[0].get("by") == "code" else said)]
+                met = [m for m in met if m is not None]
+                row.append("%d/%d" % (met.count(True), len(met)))
+            rows.append(row)
+    return table(["Prompt", "Line", "A", "B", "C"], rows)
+
+
+def read_calls(path):
+    """The lines of a list of calls, or None if there's no list."""
+    try:
+        calls = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as error:
+        raise Refused("%s can't be read: %s" % (path, error))
+    if not all(isinstance(call, dict) and "cost_usd" in call for call in calls):
+        raise Refused("%s has a line that isn't a call" % path)
+    return calls
+
+
+def cost_of(path):
+    """The sum of a list of calls, the number of calls, and how many have no cost. Never a session's own total."""
+    calls = read_calls(path)
+    if calls is None:
+        return None
+    costs = [call["cost_usd"] for call in calls]
+    return sum(c or 0 for c in costs), len(costs), costs.count(None)
+
+
+def costs_part(replies, grades):
+    found = [(s, cost_of(replies / (s + "-calls.jsonl"))) for s in "ABC"]
+    found += [("grader %d" % n, cost_of(grades / ("grader-%d-calls.jsonl" % n))) for n in GRADERS]
+    rows = [[name, "%.2f" % c[0], c[1], c[2]] if c else [name, "not known", "", ""] for name, c in found]
+    rows.append(["total", "%.2f" % sum(c[0] for _, c in found if c), sum(c[1] for _, c in found if c), sum(c[2] for _, c in found if c)])
+    return table(["What", "US dollars", "Calls", "Calls with no cost"], rows)
+
+
+def again_part(grades):
+    """The replies that a grader gave more than one grade. Deleting a grade leaves its call in the list."""
+    times = collections.Counter()
+    for grader in GRADERS:
+        for call in read_calls(grades / ("grader-%d-calls.jsonl" % grader)) or []:
+            if call.get("status") == "graded":
+                times[str(call.get("reply")), grader] += 1
+    return table(["Reply", "Grader", "Graded calls"], [[key, grader, n] for (key, grader), n in sorted(times.items()) if n > 1])
+
+
+def problems_part(board):
+    return table(["Reply", "Why"], [[key, why] for key, whys in board.problems.items() for why in whys])
+
+
+def denied_part(board):
+    keys = [r.key for r in board.replies.values() if r.setup == "B" and r.denied]
+    return "".join("- %s\n" % key for key in keys) or "None.\n"
+
+
+def sources_part(runs, manifest):
+    rows = [["Replies", "%s, effort %s, Claude Code %s" % (runs["A"]["model"], runs["A"]["effort"], runs["A"]["cli_version"])],
+            ["Plugin commit", runs["A"]["plugin_commit"] + (", with changes" if runs["A"]["plugin_changes"] else "")],
+            ["evals.json", runs["A"]["evals_sha256"]],
+            ["Graders", "%s, Claude Code %s" % (", ".join(GRADERS.values()), manifest.get("cli_version"))]]
+    return table(["What", "Value"], rows)
+
+
+def whole_report(options, board, runs, manifest, pairs, picks):
+    needed, others = to_settle(board, pairs)
+    parts = [
+        ("Pass rules", rules_part(board, pairs, picks)),
+        ("Disagreements for the user to settle", settle_part(board, needed)),
+        ("Lost facts and made claims", "Each one has both graders' word, or the user's.\n\n" + wrong_part(board)),
+        ("Style", "The share of yes in the yes and no answers of both graders, over all replies.\n\n" + style_part(board)),
+        ("Paired results", "Each prompt's share of yes, over both runs and both graders. A tie goes to the lower number of breaks.\n\n"
+         + paired_part(board)),
+        ("Counts for each 100 words", counts_part(board)),
+        ("Format", "These results count in no rule.\n\n" + format_part(board)),
+        ("Costs", costs_part(options.replies, options.grades)),
+        ("Ungraded and failed", problems_part(board)),
+        ("Replies with more than one graded call", again_part(options.grades)),
+        ("B replies with a denied Read of evals.json", denied_part(board)),
+        ("Other disagreements", "No rule depends on these.\n\n" + disagreements(others)),
+        ("Sources", sources_part(runs, manifest)),
+    ]
+    return "# Eval report\n\n" + "\n".join("## %s\n\n%s" % part for part in parts)
+
+
+def read_manifests(options):
+    """The runner's manifests, and the graders', which has to be about the same replies."""
+    runs = grading.run_manifests(options.replies)
+    if not options.grades.is_dir():
+        raise Refused("--grades isn't a folder: %s" % options.grades)
+    path = options.grades / "grades-manifest.json"
+    manifest = setup_folder.read_object(path)
+    want = {"graders": {str(n): m for n, m in GRADERS.items()}, "evals_sha256": runs["A"]["evals_sha256"]}
+    for setup in "ABC":
+        want[setup + "_manifest_sha256"] = setup_folder.sha256((options.replies / (setup + "-manifest.json")).read_bytes())
+    wrong = sorted(k for k, v in want.items() if manifest.get(k) != v)
+    if wrong:
+        raise Refused("%s is gone, or it's about other replies: %s" % (path, ", ".join(wrong)))
+    return runs, manifest
+
+
+def work(options, seed):
+    setup_folder.check_out_place(options.out)
+    for place, what in ((options.replies, "--replies"), (options.grades, "--grades")):
+        if inside(options.out, place):
+            raise Refused("--out is the folder of %s, or is in it: %s" % (what, options.out))
+    if not (options.pairs_only or options.anyway or (options.out / "picks.json").exists()):
+        raise Refused("picks.json isn't in --out yet, and the pairs are read before the results. To print them now, give --anyway.")
+    runs, manifest = read_manifests(options)
+    board = Board(options.replies, options.grades)
+    if options.pairs_only:
+        return make_the_pairs(board, options.out, seed)
+    pairs = the_pairs(board, options.out)
+    picks = read_picks(options.out / "picks.json", pairs)
+    text = whole_report(options, board, runs, manifest, pairs, picks)
+    write_private(options.out, private_quotes(board))
+    print(text, end="")
+    return 0
+
+
+def folder_path(text):
+    return pathlib.Path(os.path.abspath(text))
+
+
+def main(argv=None, seed=new_seed):
+    parser = argparse.ArgumentParser(usage="report --replies <folder> --grades <folder> --out <folder> [--pairs-only | --anyway]")
+    parser.add_argument("--replies", required=True, type=folder_path)
+    parser.add_argument("--grades", required=True, type=folder_path)
+    parser.add_argument("--out", required=True, type=folder_path)
+    which = parser.add_mutually_exclusive_group()
+    which.add_argument("--pairs-only", action="store_true")
+    which.add_argument("--anyway", action="store_true")
+    options = parser.parse_args(argv)
+    try:
+        return work(options, seed)
+    except Refused as reason:
+        print("report: %s" % reason, file=sys.stderr)
+        return 2
+    except OSError as error:
+        print("report: a file can't be used: %s" % error, file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.exit(main())
